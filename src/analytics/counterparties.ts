@@ -57,7 +57,7 @@ type CounterpartyFilters = {
   sort: 'volume' | 'freq' | 'sent' | 'received';
 };
 
-function resolveGroupingKey(tx: Transaction): { key: string; label: string; isIdentified: boolean } | null {
+export function resolveGroupingKey(tx: Transaction): { key: string; label: string; isIdentified: boolean } | null {
   const normalizedCp = tx.counterpartyNormalized?.trim();
   const displayCp = tx.counterparty?.trim();
 

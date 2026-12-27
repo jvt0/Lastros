@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { TransacaoView } from '../stores/financeStore.svelte'
-  import { countActiveTransactionFilters, defaultTransactionFilters, matchesTransactionValue } from '../analytics/transactionFilters'
+  import { countActiveTransactionFilters, defaultTransactionFilters, filterAndSortTransactions } from '../analytics/transactionFilters'
+  import FiltroOrdenacao from './FiltroOrdenacao.svelte'
   import FiltroValor from './FiltroValor.svelte'
   import { formatMoney, summarizeAmounts } from '../utils/money'
 
@@ -48,36 +49,16 @@
     byTipo
   )
 
-  const byValue = $derived.by(() => {
-    const value = filters.value
-    return value ? byPropria.filter(t => matchesTransactionValue(t.valorEmCentavos, value)) : byPropria
+  const bySearch = $derived.by(() => {
+    if (!filters.search.trim()) return byPropria
+    const query = filters.search.toLowerCase()
+    return byPropria.filter(tx => tx.destinatario.toLowerCase().includes(query) ||
+      tx.descricao.toLowerCase().includes(query))
   })
 
-  const bySearch = $derived(
-    filters.search.trim()
-      ? byValue.filter(t => {
-          const q = filters.search.toLowerCase()
-          return t.destinatario.toLowerCase().includes(q)
-              || t.descricao.toLowerCase().includes(q)
-        })
-      : byValue
-  )
-
-  const sorted: TransacaoView[] = $derived.by(() => {
-    const rows = [...bySearch]
-    if (filters.sort === 'date-desc' || filters.sort === 'date-asc') {
-      return rows.sort((a, b) =>
-        filters.sort === 'date-desc'
-          ? b.data.localeCompare(a.data)
-          : a.data.localeCompare(b.data)
-      )
-    }
-    return rows.sort((a, b) =>
-      filters.sort === 'val-desc'
-        ? Math.abs(b.valorEmCentavos) - Math.abs(a.valorEmCentavos)
-        : Math.abs(a.valorEmCentavos) - Math.abs(b.valorEmCentavos)
-    )
-  })
+  const sorted = $derived(filterAndSortTransactions(bySearch, {
+    value: filters.value, period: filters.period, sort: filters.sort,
+  }))
 
   // ── Métricas e paginação derivadas ───────────────────────────
   const totalPages = $derived(Math.max(1, Math.ceil(sorted.length / PAGE_SIZE)))
@@ -157,17 +138,18 @@
       <FiltroValor id="{prefix}-value" value={filters.value} onapply={(value) => { filters.value = value; resetPage() }} />
     </div>
 
-    <select
-      id="{prefix}-sort"
-      aria-label="Ordenação"
-      bind:value={filters.sort}
-      onchange={resetPage}
-    >
-      <option value="date-desc">Mais recentes</option>
-      <option value="date-asc">Mais antigas</option>
-      <option value="val-desc">Maior valor</option>
-      <option value="val-asc">Menor valor</option>
-    </select>
+    <div class="sort-filter">
+      <FiltroOrdenacao
+        id="{prefix}-sort"
+        sort={filters.sort}
+        period={filters.period}
+        onapply={({ sort, period }) => {
+          filters.sort = sort
+          filters.period = period
+          resetPage()
+        }}
+      />
+    </div>
 
     <button type="button" class="clear-btn" disabled={activeFilterCount === 0} onclick={clearFilters}>
       Limpar
@@ -377,6 +359,12 @@
     font-size: 14px;
   }
 
+  .tools > input:hover,
+  .tools > select:hover,
+  .tools > .clear-btn:hover:not(:disabled) {
+    border-color: var(--border-hero);
+  }
+
   @media (width > 760px) {
     .search-input {
       flex: 1 1 220px;
@@ -386,6 +374,11 @@
     .tools > select,
     .tools > .clear-btn {
       flex: 0 0 auto;
+    }
+
+    .sort-filter {
+      flex: 0 0 134px;
+      width: 134px;
     }
 
     .value-filter {

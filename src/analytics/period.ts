@@ -258,18 +258,15 @@ export function resolvePeriodRange(
   }
 }
 
-export function filterTransactionsByPeriod(
-  transactions: readonly Transaction[],
+export function isDateInPeriod(date: string, period: ResolvedPeriod): boolean {
+  if (period.status === 'all') return true;
+  if (period.status !== 'active' || !period.startDate || !period.endDate) return false;
+  return date >= period.startDate && date <= period.endDate;
+}
+
+export function filterTransactionsByPeriod<T extends Pick<Transaction, 'date'>>(
+  transactions: readonly T[],
   period: ResolvedPeriod,
-): Transaction[] {
-  if (period.status === 'all') {
-    return [...transactions];
-  }
-
-  if (period.status !== 'active' || !period.startDate || !period.endDate) {
-    return [];
-  }
-
-  const { startDate, endDate } = period;
-  return transactions.filter((tx) => tx.date >= startDate && tx.date <= endDate);
+): T[] {
+  return transactions.filter(tx => isDateInPeriod(tx.date, period));
 }

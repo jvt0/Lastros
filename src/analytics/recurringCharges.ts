@@ -1,6 +1,5 @@
-import { buildPossibleDuplicateKey } from '../domain/fingerprint';
 import type { Transaction } from '../domain/types';
-import { normalizeDescription } from '../normalization/description';
+import { descriptionKey, independentTransactions } from './independentTransactions';
 import { clusterKeyAndLabel } from './insights';
 
 type PossibleRecurringCharge = {
@@ -40,39 +39,6 @@ function toOccurrence(tx: Transaction): Occurrence {
     lastHabitualDay: day + DAY_TOLERANCE >= lastDay ? 31 : day + DAY_TOLERANCE,
     units: BigInt(tx.amountInUnits),
   };
-}
-
-function descriptionKey(tx: Transaction): string {
-  return tx.descriptionNormalized?.trim() || normalizeDescription(tx.description);
-}
-
-function independentTransactions(transactions: Transaction[]): Transaction[] {
-  const groups = new Map<string, Transaction[]>();
-  for (const tx of transactions) {
-    const key = JSON.stringify([
-      clusterKeyAndLabel(tx).key,
-      tx.source,
-      tx.possibleDuplicateKey || buildPossibleDuplicateKey(tx),
-    ]);
-    const group = groups.get(key) ?? [];
-    group.push(tx);
-    groups.set(key, group);
-  }
-
-  return [...groups.values()].flatMap((group) => {
-    if (group.length === 1) return group;
-    group.sort((a, b) => a.id.localeCompare(b.id));
-    const identified = new Map<string, Transaction>();
-    for (const tx of group) {
-      if (tx.bankTransactionId && !identified.has(tx.bankTransactionId)) {
-        identified.set(tx.bankTransactionId, tx);
-      }
-    }
-    if (identified.size) return [...identified.values()];
-    // Sem identificador bancário, só use a evidência se a descrição for inequívoca.
-    const description = descriptionKey(group[0]);
-    return group.every((tx) => descriptionKey(tx) === description) ? [group[0]] : [];
-  });
 }
 
 function canShareMedian(min: bigint, max: bigint): boolean {
@@ -150,7 +116,7 @@ export function detectPossibleRecurringCharges(transactions: readonly Transactio
   );
 
   const groups = new Map<string, Transaction[]>();
-  for (const tx of independentTransactions(outgoing)) {
+  for (const tx of independentTransactions(outgoing, tx => clusterKeyAndLabel(tx).key)) {
     const { key } = clusterKeyAndLabel(tx);
     const seriesKey = JSON.stringify([key, descriptionKey(tx)]);
     const group = groups.get(seriesKey) ?? [];

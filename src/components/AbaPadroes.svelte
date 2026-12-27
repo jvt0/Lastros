@@ -7,6 +7,7 @@
   } from '../analytics/insights'
   import { buildSummaryAnalytics } from '../analytics/summary'
   import { detectPossibleRecurringCharges } from '../analytics/recurringCharges'
+  import { detectUnusualTransactions } from '../analytics/unusualTransactions'
   import {
     PERIOD_OPTIONS,
     filterTransactionsByPeriod,
@@ -51,6 +52,21 @@
   const periodSummary = $derived(buildSummaryAnalytics(filteredTransactions))
   const insights = $derived(buildInsightsAnalytics(filteredTransactions))
   const recurringCharges = $derived(detectPossibleRecurringCharges(filteredTransactions))
+  const unusualTransactions = $derived(detectUnusualTransactions(transactions))
+  const visibleUnusual = $derived(filterTransactionsByPeriod(unusualTransactions, resolvedPeriod))
+
+  function formatHistoricalMedian(twiceMedian: bigint): string {
+    return twiceMedian % 2n === 0n
+      ? formatMoney(twiceMedian / 2n, 'BRL')
+      : formatMoney(twiceMedian * 5n, 'BRL', 3)
+  }
+
+  function formatHabitualMultiple(amount: bigint, twiceMedian: bigint): string {
+    const hundredths = (amount * 200n + twiceMedian / 2n) / twiceMedian
+    const whole = (hundredths / 100n).toLocaleString('pt-BR')
+    const fraction = String(hundredths % 100n).padStart(2, '0').replace(/0+$/, '')
+    return `${fraction ? whole + ',' + fraction : whole}× o valor habitual`
+  }
 
   const isFiltered = $derived(periodPreset !== 'all')
 
@@ -136,6 +152,15 @@
     )
   )
 </script>
+
+{#snippet methodology(id: string, question: string, explanation: string)}
+  <button type="button" id={`${id}-trigger`} class="methodology-trigger" popovertarget={id}>
+    <span aria-hidden="true">ⓘ</span> {question}
+  </button>
+  <div {id} popover="auto" role="region" aria-labelledby={`${id}-trigger`} class="methodology-popover">
+    <p class="insight-desc">{explanation}</p>
+  </div>
+{/snippet}
 
 {#snippet customDateFields(prefix: string)}
   <div class="custom-range-fields">
@@ -536,7 +561,14 @@
       </div>
       {#if recurringCharges.charges.length > 0}
         <section class="panel insights-panel recurring-charges-panel" aria-labelledby="recurring-charges-title">
-          <h2 class="panel-heading" id="recurring-charges-title">Possíveis cobranças recorrentes</h2>
+          <div class="detection-heading">
+            <h2 class="panel-heading" id="recurring-charges-title">Possíveis cobranças recorrentes</h2>
+            <span class="insight-desc detection-count">
+              {recurringCharges.charges.length.toLocaleString('pt-BR')}
+              {recurringCharges.charges.length === 1 ? 'cobrança' : 'cobranças'}
+            </span>
+          </div>
+          <p class="insight-desc detection-note">Despesas que se repetem mensalmente com valores semelhantes.</p>
           <div class="insights-list">
             {#each recurringCharges.charges as charge}
               <div class="insight-row">
@@ -548,21 +580,53 @@
                   </p>
                 </div>
                 <div class="insight-right">
-                  <strong class="mono insight-val val-red">{formatMoney(charge.monthlyUnits, 'BRL')}</strong>
-                  <small class="insight-sub">Estimativa mensal</small>
+                  <span><strong class="mono insight-val val-red">{formatMoney(charge.monthlyUnits, 'BRL')}</strong><small class="insight-sub"> /mês</small></span>
                 </div>
               </div>
             {/each}
             <div class="insight-row">
               <div class="insight-left">
                 <strong class="insight-title">Total mensal estimado</strong>
-                <p class="insight-desc">O total descreve o padrão histórico do período selecionado, sem prever despesas futuras.</p>
               </div>
               <div class="insight-right">
                 <strong class="mono insight-val val-red">{formatMoney(recurringCharges.totalMonthlyUnits, 'BRL')}</strong>
               </div>
             </div>
           </div>
+          {@render methodology('recurring-methodology', 'Como identificamos essas cobranças?',
+            'No período selecionado, buscamos saídas em reais para terceiros com pelo menos três meses consecutivos, uma ocorrência por mês, datas a até cinco dias de um dia habitual e valores a até 5% da mediana. Tratamos possíveis duplicidades para evitar contagens repetidas. O total mensal descreve o histórico, sem prever despesas futuras.')}
+        </section>
+      {/if}
+      {#if visibleUnusual.length > 0}
+        <section class="panel insights-panel unusual-panel" aria-labelledby="unusual-transactions-title">
+          <div class="detection-heading">
+            <h2 class="panel-heading" id="unusual-transactions-title">Movimentações atípicas</h2>
+            <span class="insight-desc detection-count">
+              {visibleUnusual.length.toLocaleString('pt-BR')}
+              {visibleUnusual.length === 1 ? 'ocorrência' : 'ocorrências'}
+            </span>
+          </div>
+          <p class="insight-desc detection-note">Movimentações que fogem do seu padrão habitual de valores.</p>
+          <div class="insights-list">
+            {#each visibleUnusual as tx (tx.id)}
+              <div class="insight-row">
+                <div class="insight-left">
+                  <strong class="insight-title">{tx.counterparty}</strong>
+                  <p class="insight-desc">
+                    <time datetime={tx.date}>{formatBrPeriodDate(tx.date)}</time>
+                    · {tx.direction === 'in' ? 'Entrada' : 'Saída'}
+                  </p>
+                  <p class="insight-desc">Valor habitual <span class="mono">{formatHistoricalMedian(tx.twiceMedianUnits)}</span></p>
+                </div>
+                <div class="insight-right">
+                  <strong class="mono insight-val">{formatMoney(tx.amountUnits, 'BRL')}</strong>
+                  <small class="mono unusual-multiple">{formatHabitualMultiple(tx.amountUnits, tx.twiceMedianUnits)}</small>
+                </div>
+              </div>
+            {/each}
+          </div>
+          {@render methodology('unusual-methodology', 'Como identificamos essas movimentações?',
+            'Em movimentações em reais com terceiros identificados, o valor habitual é a mediana de pelo menos cinco lançamentos anteriores da mesma contraparte e direção nos últimos 180 dias, excluindo o próprio dia. Sinalizamos valores de pelo menos três vezes a mediana e R$ 100 acima dela. O histórico pode começar antes do período selecionado. A detecção não indica fraude.')}
         </section>
       {/if}
     {/if}
@@ -878,8 +942,80 @@
     padding: 18px 20px;
   }
 
-  .recurring-charges-panel {
+  .recurring-charges-panel,
+  .unusual-panel {
     margin-top: 18px;
+  }
+
+  .detection-heading {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+  }
+
+  .detection-heading h2 {
+    margin-bottom: 0;
+  }
+
+  .detection-count {
+    flex-shrink: 0;
+    text-align: right;
+  }
+
+  .detection-note {
+    margin-block: 4px 8px;
+  }
+
+  .methodology-trigger {
+    display: block;
+    min-height: 0;
+    padding: 10px 0 0;
+    border-color: transparent;
+    background: transparent;
+    color: var(--muted);
+    text-align: left;
+    font-size: 13px;
+  }
+
+  .methodology-trigger:hover:not(:disabled) {
+    border-color: transparent;
+    color: var(--text);
+  }
+
+  .methodology-popover {
+    position-area: top span-right;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    width: min(420px, calc(100% - 32px));
+    max-height: calc(100% - 32px);
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface);
+    color: var(--text);
+    overflow: auto;
+  }
+
+  .unusual-panel .insight-title,
+  .unusual-panel .insight-right {
+    overflow-wrap: anywhere;
+  }
+
+  .unusual-panel .insight-right {
+    align-self: flex-start;
+    align-items: flex-end;
+    max-width: 55%;
+    margin-inline-start: auto;
+  }
+
+  .unusual-panel .insight-val {
+    white-space: normal;
+    text-align: right;
+  }
+
+  .unusual-multiple {
+    text-align: right;
+    color: var(--accent);
   }
 
   .insights-list {

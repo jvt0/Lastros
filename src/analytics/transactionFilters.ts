@@ -1,4 +1,5 @@
 import { parseBrlAmount } from '../normalization/amount'
+import { isDateInPeriod, resolvePeriodRange, type PeriodSelection } from './period'
 
 export type TransactionFilters = {
   bank: string
@@ -6,11 +7,27 @@ export type TransactionFilters = {
   account: string
   value: TransactionValueFilter | null
   search: string
-  sort: 'date-desc' | 'date-asc' | 'val-desc' | 'val-asc'
+  sort: TransactionSort
+  period: PeriodSelection
+}
+
+const SORT_OPTIONS = {
+  'date-desc': 'Mais recentes',
+  'date-asc': 'Mais antigas',
+  'val-desc': 'Maior valor',
+  'val-asc': 'Menor valor',
+} as const
+
+export { SORT_OPTIONS }
+export type TransactionSort = keyof typeof SORT_OPTIONS
+export type TransactionOrder = Pick<TransactionFilters, 'sort' | 'period'>
+
+export function defaultTransactionOrder(): TransactionOrder {
+  return { sort: 'date-desc', period: { preset: 'all' } }
 }
 
 export function defaultTransactionFilters(): TransactionFilters {
-  return { bank: '', type: '', account: '', value: null, search: '', sort: 'date-desc' }
+  return { bank: '', type: '', account: '', value: null, search: '', ...defaultTransactionOrder() }
 }
 
 const brazilianAmount = /^(?:\d+|\d{1,3}(?:\.\d{3})+)(?:,\d{0,2})?$/
@@ -111,5 +128,25 @@ export function countActiveTransactionFilters(filters: TransactionFilters): numb
     Number(filters.account !== defaults.account) +
     Number(filters.value !== defaults.value) +
     Number(filters.search.trim() !== defaults.search) +
-    Number(filters.sort !== defaults.sort)
+    Number(filters.sort !== defaults.sort) +
+    Number(filters.period.preset !== defaults.period.preset)
+}
+
+type TransactionFilterRow = { data: string; valorEmCentavos: number }
+
+export function filterAndSortTransactions<T extends TransactionFilterRow>(
+  rows: readonly T[], filters: Pick<TransactionFilters, 'period' | 'sort' | 'value'>,
+): T[] {
+  const period = resolvePeriodRange(filters.period)
+  const value = filters.value
+  const matches = rows.filter(row =>
+    isDateInPeriod(row.data, period) && (!value || matchesTransactionValue(row.valorEmCentavos, value)),
+  )
+
+  switch (filters.sort) {
+    case 'date-desc': return matches.sort((a, b) => b.data.localeCompare(a.data))
+    case 'date-asc': return matches.sort((a, b) => a.data.localeCompare(b.data))
+    case 'val-desc': return matches.sort((a, b) => Math.abs(b.valorEmCentavos) - Math.abs(a.valorEmCentavos))
+    case 'val-asc': return matches.sort((a, b) => Math.abs(a.valorEmCentavos) - Math.abs(b.valorEmCentavos))
+  }
 }

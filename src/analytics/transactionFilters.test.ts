@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  amountPasteText, countActiveTransactionFilters, defaultTransactionFilters, formatAmountEdit,
+  amountPasteText, countActiveTransactionFilters, defaultTransactionFilters, filterAndSortTransactions, formatAmountEdit,
   matchesTransactionValue, normalizeTransactionAmount, parseTransactionAmount, resolveTransactionValueFilter,
   type TransactionFilters,
 } from './transactionFilters'
@@ -21,6 +21,7 @@ describe('filtros ativos de Transações', () => {
 
   it('mantém ativos os outros filtros até a limpeza completa', () => {
     let filters: TransactionFilters = {
+      ...defaultTransactionFilters(),
       bank: 'Inter', type: 'saida', account: 'nao', search: 'Pix', value: { mode: 'exact', cents: 1234 }, sort: 'date-asc',
     }
     expect(countActiveTransactionFilters(filters)).toBe(6)
@@ -121,5 +122,53 @@ describe('restrição monetária de Transações', () => {
     if (!filter) throw new Error('Filtro inválido')
     expect(matchesTransactionValue(-Number.MAX_SAFE_INTEGER, filter)).toBe(true)
     expect(matchesTransactionValue(Number.MAX_SAFE_INTEGER - 1, filter)).toBe(false)
+  })
+})
+
+describe('período, valor e ordenação de Transações', () => {
+  const start = { data: '2026-07-01', valorEmCentavos: -2_000 }
+  const end = { data: '2026-07-03', valorEmCentavos: 1_500 }
+  const lower = { data: '2026-07-02', valorEmCentavos: 900 }
+  const before = { data: '2026-06-30', valorEmCentavos: 3_000 }
+  const after = { data: '2026-07-04', valorEmCentavos: -4_000 }
+  const rows = [start, lower, after, before, end]
+
+  function filtered() {
+    return {
+      ...defaultTransactionFilters(),
+      period: { preset: 'custom' as const, customStart: '2026-07-01', customEnd: '2026-07-03' },
+      value: { mode: 'minimum' as const, cents: 1_000 },
+    }
+  }
+
+  it.each([
+    ['date-desc', [end, start]],
+    ['date-asc', [start, end]],
+    ['val-desc', [start, end]],
+    ['val-asc', [end, start]],
+  ] as const)('inclui os dois limites, aplica o valor absoluto e ordena por %s', (sort, expected) => {
+    expect(filterAndSortTransactions(rows, { ...filtered(), sort })).toEqual(expected)
+  })
+
+  it.each([
+    ['2026-07-04', '2026-07-01'],
+    ['2026-07-01', ''],
+    ['2026-06-31', '2026-07-01'],
+  ])('recusa intervalos inválidos ou incompletos de %j a %j', (customStart, customEnd) => {
+    const filters = { ...filtered(), period: { preset: 'custom' as const, customStart, customEnd } }
+    expect(filterAndSortTransactions(rows, filters)).toEqual([])
+  })
+
+  it('aceita um único dia no intervalo personalizado', () => {
+    const filters = { ...filtered(), period: { preset: 'custom' as const, customStart: start.data, customEnd: start.data } }
+    expect(filterAndSortTransactions(rows, filters)).toEqual([start])
+  })
+
+  it('conta o período separadamente da ordenação e restaura a base após limpar', () => {
+    const defaults = defaultTransactionFilters()
+    expect(countActiveTransactionFilters({ ...defaults, period: filtered().period })).toBe(1)
+    expect(countActiveTransactionFilters({ ...filtered(), sort: 'val-asc' })).toBe(3)
+    expect(countActiveTransactionFilters(defaultTransactionFilters())).toBe(0)
+    expect(filterAndSortTransactions(rows, defaultTransactionFilters())).toEqual([after, end, lower, start, before])
   })
 })
