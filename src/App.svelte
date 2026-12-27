@@ -3,8 +3,11 @@
   import Tabs, { type TabId } from './components/Tabs.svelte'
   import ResumoCards from './components/ResumoCards.svelte'
   import TabelaTransacoes from './components/TabelaTransacoes.svelte'
+  import AbaPessoas from './components/AbaPessoas.svelte'
+  import AbaPadroes from './components/AbaPadroes.svelte'
   import UploadZone from './components/UploadZone.svelte'
   import { financeStore } from './stores/financeStore.svelte'
+  import { exportLocalBackup } from './utils/export'
   import { summarizeAmounts } from './utils/money'
 
   // ── Navegação ─────────────────────────────────────────────────
@@ -32,9 +35,25 @@
   async function handleClearAll() {
     if (await financeStore.clearAll()) showToast('Base local removida')
   }
+
+  function handleExportCsv() {
+    try {
+      const exported = exportLocalBackup(financeStore.transactions)
+      if (exported > 0) {
+        showToast(`${exported.toLocaleString('pt-BR')} transacoes exportadas em CSV`)
+      }
+    } catch {
+      showToast('Falha ao exportar CSV', 'var(--red)')
+    }
+  }
 </script>
 
-<Header {totalTransacoes} totalArquivos={financeStore.arquivos.length} />
+<Header
+  {totalTransacoes}
+  totalArquivos={financeStore.arquivos.length}
+  canExport={!financeStore.dataError && financeStore.transactions.length > 0}
+  onexport={handleExportCsv}
+/>
 
 <div class="main">
   <Tabs active={activeTab} onchange={(tab) => (activeTab = tab)} />
@@ -59,30 +78,14 @@
     {/if}
 
   {:else if activeTab === 'pessoas'}
-    <div class="empty-state">
-      <div class="empty-icon">👤</div>
-      <div class="empty-title">Nenhum extrato carregado</div>
-      <div class="empty-sub">
-        Carregue seus extratos para ver o ranking<br>
-        de pessoas e entidades com quem voce transacionou.
-      </div>
-      <button type="button" class="empty-btn" onclick={() => (activeTab = 'upload')}>
-        Adicionar extratos
-      </button>
-    </div>
+    {#if !financeStore.dataError}
+      <AbaPessoas transactions={financeStore.transactions} ongoUpload={() => (activeTab = 'upload')} />
+    {/if}
 
   {:else if activeTab === 'padroes'}
-    <div class="empty-state">
-      <div class="empty-icon">📊</div>
-      <div class="empty-title">Nenhum extrato carregado</div>
-      <div class="empty-sub">
-        Carregue seus extratos para identificar<br>
-        padroes, rankings e observacoes automaticas.
-      </div>
-      <button type="button" class="empty-btn" onclick={() => (activeTab = 'upload')}>
-        Adicionar extratos
-      </button>
-    </div>
+    {#if !financeStore.dataError}
+      <AbaPadroes transactions={financeStore.transactions} ongoUpload={() => (activeTab = 'upload')} />
+    {/if}
 
   {:else if activeTab === 'upload'}
     <UploadZone

@@ -2,9 +2,11 @@
   interface Props {
     totalTransacoes: number
     totalArquivos: number
+    canExport?: boolean
+    onexport?: () => void
   }
 
-  const { totalTransacoes, totalArquivos }: Props = $props()
+  const { totalTransacoes, totalArquivos, canExport = false, onexport }: Props = $props()
 
   const loaded = $derived(totalTransacoes > 0)
 
@@ -21,6 +23,11 @@
     <p>Analise de extratos bancarios &nbsp;&middot;&nbsp; Inter e Nubank</p>
   </div>
   <div class="header-right">
+    {#if canExport && onexport}
+      <button type="button" class="export-btn" onclick={onexport}>
+        Exportar CSV
+      </button>
+    {/if}
     <div class="extra-badge" class:loaded>{badgeText}</div>
   </div>
 </header>
@@ -44,6 +51,21 @@
   p { color: var(--muted); font-size: 12px; margin-top: 2px; }
 
   .header-right { display: flex; align-items: center; gap: 10px; }
+
+  .export-btn {
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--accent);
+    background: #f0c04018;
+    border: 1px solid #f0c04050;
+    border-radius: 5px;
+    padding: 4px 11px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: opacity .15s;
+  }
+  .export-btn:hover { opacity: .85; }
 
   .extra-badge {
     font-family: 'IBM Plex Mono', monospace;

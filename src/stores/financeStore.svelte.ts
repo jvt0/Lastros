@@ -83,6 +83,7 @@ function errorMessage(error: unknown): string {
 
 function createFinanceStore() {
   let transacoes = $state<TransacaoView[]>([])
+  let rawTransactions = $state<Transaction[]>([])
   let arquivos = $state<ArquivoView[]>([])
   let falhasDeImportacao = $state<ArquivoView[]>([])
   let loading = $state(true)
@@ -98,10 +99,13 @@ function createFinanceStore() {
       arquivos = files.map(fileToView)
       if (incompatibleCount > 0) {
         transacoes = []
+        rawTransactions = []
         dataError = `A base contém ${incompatibleCount} lançamento(s) com formato monetário incompatível. Os saldos e lançamentos estão indisponíveis. Os dados continuam armazenados.`
         return
       }
-      transacoes = txs.sort((a, b) => b.dateTs - a.dateTs).map(txToView)
+      const ordered = txs.sort((a, b) => b.dateTs - a.dateTs)
+      rawTransactions = ordered
+      transacoes = ordered.map(txToView)
       dataError = null
     } catch (cause) {
       dataError = `Não foi possível ler a base local. ${errorMessage(cause)}`
@@ -189,6 +193,7 @@ function createFinanceStore() {
     try {
       await dbClearAll()
       transacoes = []
+      rawTransactions = []
       arquivos = []
       falhasDeImportacao = []
       dataError = null
@@ -205,6 +210,7 @@ function createFinanceStore() {
 
   return {
     get transacoes() { return transacoes },
+    get transactions() { return rawTransactions },
     get arquivos() { return arquivos },
     get falhasDeImportacao() { return falhasDeImportacao },
     get loading() { return loading },

@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { db } from '../db/db'
+import { buildCounterpartyAnalytics } from '../analytics/counterparties'
+import { buildInsightsAnalytics } from '../analytics/insights'
 import type { Transaction } from '../domain/types'
+import { serializeTransactionsToCsv } from '../utils/export'
 import { financeStore } from './financeStore.svelte'
 
 const nubank = 'Data,Valor,Identificador,Descrição'
@@ -127,5 +130,42 @@ describe('financeStore', () => {
     expect(financeStore.arquivos).toHaveLength(1)
     expect(await db.transactions.get('legacy')).toEqual(legacy)
     expect(await db.transactions.count()).toBe(2)
+  })
+
+  it('alimenta analytics (Pessoas e Padrões) e exportação CSV com transações reais do Dexie', async () => {
+    await financeStore.processUpload(files(
+      ['nu.csv', [
+        nubank,
+        '05/08/2025,-32.50,id-1,Pix enviado - Padaria Sintetica',
+        '12/08/2025,-17.50,id-2,Pix enviado - Padaria Sintetica',
+        '15/08/2025,4500.00,id-3,Pix recebido - Empresa Alfa',
+      ].join('\n')],
+      ['inter.csv', [
+        inter,
+        '20/08/2025;Pix enviado;=Formula Maliciosa;-10,00;100,00',
+      ].join('\n')],
+    ))
+
+    expect(financeStore.transactions).toHaveLength(4)
+
+    const pessoas = buildCounterpartyAnalytics(financeStore.transactions)
+    expect(pessoas.recurringCount).toBe(1)
+    const padaria = pessoas.counterparties.find(c => c.displayName === 'Padaria Sintetica')
+    expect(padaria).toMatchObject({
+      transactionCount: 2,
+      sentUnits: 5000n,
+      receivedUnits: 0n,
+    })
+
+    const padroes = buildInsightsAnalytics(financeStore.transactions)
+    expect(padroes.recurringExpenses[0]).toMatchObject({
+      label: 'Padaria Sintetica',
+      count: 2,
+      amountUnits: 5000n,
+    })
+
+    const csv = serializeTransactionsToCsv(financeStore.transactions)
+    expect(csv).toContain("'=Formula Maliciosa")
+    expect(csv).toContain('2025-08-15,in,450000,4500.00,BRL,Nubank,nubank,Empresa Alfa')
   })
 })
