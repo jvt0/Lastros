@@ -87,7 +87,7 @@ function pickLabel(counts: Map<string, number>): string {
   return best;
 }
 
-function clusterKeyAndLabel(tx: Transaction): { key: string; label: string } {
+export function clusterKeyAndLabel(tx: Transaction): { key: string; label: string } {
   const cpNorm = tx.counterpartyNormalized?.trim();
   const cp = tx.counterparty?.trim();
   if (cpNorm) return { key: `cp:${cpNorm}`, label: cp || cpNorm };

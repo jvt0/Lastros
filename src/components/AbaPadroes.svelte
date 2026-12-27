@@ -6,6 +6,7 @@
     type PatternRankItem,
   } from '../analytics/insights'
   import { buildSummaryAnalytics } from '../analytics/summary'
+  import { detectPossibleRecurringCharges } from '../analytics/recurringCharges'
   import {
     PERIOD_OPTIONS,
     filterTransactionsByPeriod,
@@ -49,6 +50,7 @@
 
   const periodSummary = $derived(buildSummaryAnalytics(filteredTransactions))
   const insights = $derived(buildInsightsAnalytics(filteredTransactions))
+  const recurringCharges = $derived(detectPossibleRecurringCharges(filteredTransactions))
 
   const isFiltered = $derived(periodPreset !== 'all')
 
@@ -201,7 +203,7 @@
 {:else}
   <section aria-label="Análises financeiras">
     <!-- Cabeçalho com seletor à direita no Desktop -->
-    <div class="header-bar">
+    <div class="page-head header-bar">
       <div class="header-titles">
         <h1 class="page-title">Análises financeiras</h1>
         <p class="page-sub" aria-live="polite">{pageSubtitle}</p>
@@ -532,6 +534,37 @@
           </div>
         {/if}
       </div>
+      {#if recurringCharges.charges.length > 0}
+        <section class="panel insights-panel recurring-charges-panel" aria-labelledby="recurring-charges-title">
+          <h2 class="panel-heading" id="recurring-charges-title">Possíveis cobranças recorrentes</h2>
+          <div class="insights-list">
+            {#each recurringCharges.charges as charge}
+              <div class="insight-row">
+                <div class="insight-left">
+                  <strong class="insight-title">{charge.counterparty}</strong>
+                  <p class="insight-desc">
+                    {charge.occurrenceCount.toLocaleString('pt-BR')} ocorrências · Última em
+                    <time datetime={charge.lastDate}>{formatBrPeriodDate(charge.lastDate)}</time>
+                  </p>
+                </div>
+                <div class="insight-right">
+                  <strong class="mono insight-val val-red">{formatMoney(charge.monthlyUnits, 'BRL')}</strong>
+                  <small class="insight-sub">Estimativa mensal</small>
+                </div>
+              </div>
+            {/each}
+            <div class="insight-row">
+              <div class="insight-left">
+                <strong class="insight-title">Total mensal estimado</strong>
+                <p class="insight-desc">O total descreve o padrão histórico do período selecionado, sem prever despesas futuras.</p>
+              </div>
+              <div class="insight-right">
+                <strong class="mono insight-val val-red">{formatMoney(recurringCharges.totalMonthlyUnits, 'BRL')}</strong>
+              </div>
+            </div>
+          </div>
+        </section>
+      {/if}
     {/if}
   </section>
 {/if}
@@ -543,7 +576,6 @@
     align-items: flex-start;
     justify-content: space-between;
     gap: 16px;
-    margin-bottom: 18px;
   }
 
   .header-titles {
@@ -844,6 +876,10 @@
   /* ── Painel único de Insights financeiros ── */
   .insights-panel {
     padding: 18px 20px;
+  }
+
+  .recurring-charges-panel {
+    margin-top: 18px;
   }
 
   .insights-list {
