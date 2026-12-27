@@ -1,7 +1,8 @@
 <script lang="ts">
   import type { Transaction } from '../domain/types'
-  import { buildCounterpartyAnalytics, type CounterpartySummary } from '../analytics/counterparties'
+  import { buildCounterpartyAnalytics, selectCounterparties, type CounterpartySummary } from '../analytics/counterparties'
   import { formatMoney } from '../utils/money'
+  import HistoricoContraparte from './HistoricoContraparte.svelte'
 
   interface Props {
     transactions: Transaction[]
@@ -31,34 +32,12 @@
 
   const analytics = $derived(buildCounterpartyAnalytics(transactions))
 
-  function compareBigIntDesc(a: bigint, b: bigint): number {
-    if (a === b) return 0
-    return b > a ? 1 : -1
-  }
-
-  const filtered = $derived.by(() => {
-    const query = search.trim().toLowerCase()
-    const items = analytics.counterparties.filter((cp) => {
-      if (filterRecurrence === 'recurring' && cp.transactionCount < 2) return false
-      if (filterAccount === 'third' && cp.ownTransfer) return false
-      if (filterAccount === 'own' && !cp.ownTransfer) return false
-      if (query && !cp.displayName.toLowerCase().includes(query)) return false
-      return true
-    })
-
-    return items.sort((a, b) => {
-      if (sortKey === 'freq') {
-        return b.transactionCount - a.transactionCount || compareBigIntDesc(a.volumeUnits, b.volumeUnits)
-      }
-      if (sortKey === 'sent') {
-        return compareBigIntDesc(a.sentUnits, b.sentUnits) || b.transactionCount - a.transactionCount
-      }
-      if (sortKey === 'received') {
-        return compareBigIntDesc(a.receivedUnits, b.receivedUnits) || b.transactionCount - a.transactionCount
-      }
-      return compareBigIntDesc(a.volumeUnits, b.volumeUnits) || b.transactionCount - a.transactionCount
-    })
-  })
+  const filtered = $derived(selectCounterparties(analytics.counterparties, {
+    search,
+    recurrence: filterRecurrence,
+    account: filterAccount,
+    sort: sortKey,
+  }))
 
   const maxFilteredVolume = $derived.by(() => {
     let max = 0n
@@ -206,63 +185,69 @@
       <div class="people-list">
         {#each filtered as cp, index (cp.key)}
           <div class="panel person-card">
-            <div class="person-grid">
-              <div class="person-info">
-                <div class="person-title-row">
-                  <span class="mono rank-num">#{index + 1}</span>
-                  <strong class="person-name">{cp.displayName}</strong>
-                </div>
-                <div class="person-meta">
-                  <small>
-                    {cp.transactionCount} {cp.transactionCount === 1 ? 'lançamento' : 'lançamentos'}
-                    ({cp.incomingCount}E / {cp.outgoingCount}S)
-                    · {cp.firstDate === cp.lastDate ? fmtDate(cp.firstDate) : `${fmtDate(cp.firstDate)} – ${fmtDate(cp.lastDate)}`}
-                  </small>
-                </div>
-                <div class="person-badges">
-                  {#if cp.transactionCount >= 2}
-                    <span class="badge b-rec">{cp.transactionCount}x</span>
-                  {/if}
-                  {#if cp.ownTransfer}
-                    <span class="badge b-own">própria</span>
-                  {/if}
-                  {#each cp.banks as banco (banco)}
-                    {#if banco === 'Nubank'}
-                      <span class="badge b-nu">Nubank</span>
-                    {:else if banco === 'Inter'}
-                      <span class="badge b-inter">Inter</span>
-                    {:else}
-                      <span class="badge">{banco}</span>
-                    {/if}
-                  {/each}
-                </div>
-              </div>
+            <HistoricoContraparte {transactions} counterparty={cp}>
+              {#snippet resumo()}
+                <span class="person-grid">
+                  <span class="person-info">
+                    <span class="person-title-row">
+                      <span class="mono rank-num">#{index + 1}</span>
+                      <strong class="person-name">{cp.displayName}</strong>
+                    </span>
+                    <span class="person-meta">
+                      <small>
+                        {cp.transactionCount} {cp.transactionCount === 1 ? 'lançamento' : 'lançamentos'}
+                        ({cp.incomingCount}E / {cp.outgoingCount}S)
+                        · {cp.firstDate === cp.lastDate
+                          ? `Registros em ${fmtDate(cp.firstDate)}`
+                          : `Registros de ${fmtDate(cp.firstDate)} a ${fmtDate(cp.lastDate)}`}
+                      </small>
+                    </span>
+                    <span class="person-badges">
+                      {#if cp.transactionCount >= 2}
+                        <span class="badge b-rec">{cp.transactionCount}x</span>
+                      {/if}
+                      {#if cp.ownTransfer}
+                        <span class="badge b-own">própria</span>
+                      {/if}
+                      {#each cp.banks as banco (banco)}
+                        {#if banco === 'Nubank'}
+                          <span class="badge b-nu">Nubank</span>
+                        {:else if banco === 'Inter'}
+                          <span class="badge b-inter">Inter</span>
+                        {:else}
+                          <span class="badge">{banco}</span>
+                        {/if}
+                      {/each}
+                    </span>
+                  </span>
 
-              <div class="person-metric">
-                <small class="metric-label">Enviado</small>
-                <div class="money metric-val val-red">{formatMoney(cp.sentUnits, 'BRL')}</div>
-              </div>
+                  <span class="person-metric">
+                    <small class="metric-label">Enviado</small>
+                    <span class="money metric-val val-red">{formatMoney(cp.sentUnits, 'BRL')}</span>
+                  </span>
 
-              <div class="person-metric">
-                <small class="metric-label">Recebido</small>
-                <div class="money metric-val val-green">{formatMoney(cp.receivedUnits, 'BRL')}</div>
-              </div>
+                  <span class="person-metric">
+                    <small class="metric-label">Recebido</small>
+                    <span class="money metric-val val-green">{formatMoney(cp.receivedUnits, 'BRL')}</span>
+                  </span>
 
-              <div class="person-metric">
-                <small class="metric-label">Resultado líquido</small>
-                <div
-                  class="money metric-val"
-                  class:val-green={cp.netUnits > 0n}
-                  class:val-red={cp.netUnits < 0n}
-                >
-                  {fmtNet(cp.netUnits)}
-                </div>
-              </div>
-            </div>
+                  <span class="person-metric">
+                    <small class="metric-label">Resultado líquido</small>
+                    <span
+                      class="money metric-val"
+                      class:val-green={cp.netUnits > 0n}
+                      class:val-red={cp.netUnits < 0n}
+                    >
+                      {fmtNet(cp.netUnits)}
+                    </span>
+                  </span>
+                </span>
 
-            <div class="person-bar">
-              <div class="person-bar-fill" style="width:{barWidthPct(cp, maxFilteredVolume)}%"></div>
-            </div>
+                <span class="person-bar">
+                  <span class="person-bar-fill" style="width:{barWidthPct(cp, maxFilteredVolume)}%"></span>
+                </span>
+              {/snippet}
+            </HistoricoContraparte>
           </div>
         {/each}
       </div>
@@ -328,10 +313,11 @@
 
   .people-list {
     display: grid;
-    gap: 10px;
+    gap: 8px;
   }
 
   .person-card {
+    padding-block: 14px;
     transition: border-color .15s;
   }
 
@@ -371,6 +357,7 @@
   }
 
   .person-meta {
+    display: block;
     color: var(--muted);
     font-size: 12.5px;
     margin-top: 3px;
@@ -395,6 +382,7 @@
   }
 
   .metric-val {
+    display: block;
     font-size: 15px;
     font-weight: 700;
     white-space: nowrap;
@@ -409,6 +397,7 @@
   }
 
   .person-bar {
+    display: block;
     height: 4px;
     border-radius: 4px;
     margin-top: 12px;
@@ -417,6 +406,7 @@
   }
 
   .person-bar-fill {
+    display: block;
     height: 100%;
     border-radius: 4px;
     background: var(--accent);
@@ -437,6 +427,10 @@
   }
 
   @media (max-width: 760px) {
+    .person-card {
+      padding-block: 12px;
+    }
+
     .desktop-only {
       display: none;
     }

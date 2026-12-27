@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Transaction } from '../domain/types';
 import { normalizeCounterparty } from '../normalization/counterparty';
 import { normalizeDescription } from '../normalization/description';
-import { buildCounterpartyAnalytics } from './counterparties';
+import { buildCounterpartyAnalytics, buildCounterpartyHistory, selectCounterparties } from './counterparties';
 import { buildInsightsAnalytics } from './insights';
 import { buildSummaryAnalytics } from './summary';
 
@@ -22,6 +22,123 @@ function makeTx(overrides: Partial<Transaction> & { id: string; date: string; am
     ...overrides,
   };
 }
+
+describe('histórico mensal por contraparte', () => {
+  it('consolida entradas e saídas e ordena os meses do mais recente ao mais antigo', () => {
+    const txs = [
+      makeTx({ id: 'h1', date: '2026-01-12', amountInUnits: 210, direction: 'out', description: 'Pix enviado', counterparty: 'Café Alfa' }),
+      makeTx({ id: 'h2', date: '2025-12-31', amountInUnits: 310, direction: 'out', description: 'Pix enviado', counterparty: 'Café Alfa' }),
+      makeTx({ id: 'h3', date: '2026-02-05', amountInUnits: 250, direction: 'in', description: 'Pix recebido', counterparty: 'CAFE ALFA' }),
+      makeTx({ id: 'h4', date: '2026-01-01', amountInUnits: 100, direction: 'in', description: 'Estorno', counterparty: 'Café Alfa' }),
+      makeTx({ id: 'h5', date: '2026-01-30', amountInUnits: 302, direction: 'out', description: 'Pix enviado', counterparty: 'Café Alfa' }),
+    ];
+    const { counterparties: [cafe] } = buildCounterpartyAnalytics(txs);
+
+    expect(cafe).toMatchObject({ firstDate: '2025-12-31', lastDate: '2026-02-05' });
+    expect(buildCounterpartyHistory(txs, cafe.key)).toEqual([
+      {
+        month: '2026-02', transactionCount: 1, incomingCount: 1, outgoingCount: 0,
+        receivedUnits: 250n, sentUnits: 0n, averageIncomingUnits: 250n, averageOutgoingUnits: null,
+      },
+      {
+        month: '2026-01', transactionCount: 3, incomingCount: 1, outgoingCount: 2,
+        receivedUnits: 100n, sentUnits: 512n, averageIncomingUnits: 100n, averageOutgoingUnits: 256n,
+      },
+      {
+        month: '2025-12', transactionCount: 1, incomingCount: 0, outgoingCount: 1,
+        receivedUnits: 0n, sentUnits: 310n, averageIncomingUnits: null, averageOutgoingUnits: 310n,
+      },
+    ]);
+  });
+
+  it('mostra a mesma data inicial e final para um lançamento único', () => {
+    const txs = [makeTx({ id: 'u1', date: '2026-03-10', amountInUnits: 875, direction: 'out', description: 'Pix enviado', counterparty: 'Joana' })];
+    const { counterparties: [joana] } = buildCounterpartyAnalytics(txs);
+
+    expect(joana).toMatchObject({ firstDate: '2026-03-10', lastDate: '2026-03-10' });
+    expect(buildCounterpartyHistory(txs, joana.key)).toEqual([{
+      month: '2026-03', transactionCount: 1, incomingCount: 0, outgoingCount: 1,
+      receivedUnits: 0n, sentUnits: 875n, averageIncomingUnits: null, averageOutgoingUnits: 875n,
+    }]);
+  });
+
+  it('omite meses sem registros da contraparte, mesmo com extratos de outra contraparte no mês', () => {
+    const txs = [
+      makeTx({ id: 'g1', date: '2026-01-01', amountInUnits: 100, direction: 'in', description: 'Pix recebido', counterparty: 'Joana' }),
+      makeTx({ id: 'g2', date: '2026-04-01', amountInUnits: 100, direction: 'in', description: 'Pix recebido', counterparty: 'Joana' }),
+      makeTx({ id: 'g3', date: '2026-03-01', amountInUnits: 100, direction: 'in', description: 'Pix recebido', counterparty: 'Ana' }),
+    ];
+
+    expect(buildCounterpartyHistory(txs, 'cp:joana').map(row => row.month)).toEqual(['2026-04', '2026-01']);
+    expect(buildCounterpartyHistory(txs, 'cp:inexistente')).toEqual([]);
+  });
+
+  it('arredonda médias ao centavo em cada direção mesmo se a soma ultrapassa MAX_SAFE_INTEGER', () => {
+    const max = Number.MAX_SAFE_INTEGER;
+    const amounts = [max, max - 1, 100, 100, 101];
+    const txs = amounts.map((amountInUnits, i) => makeTx({
+      id: `m${i}`, date: '2026-03-01', amountInUnits, direction: i < 2 ? 'in' : 'out',
+      description: 'Pix', counterparty: 'Joana',
+    }));
+
+    const [month] = buildCounterpartyHistory(txs, 'cp:joana');
+    expect(month).toMatchObject({
+      receivedUnits: BigInt(max) * 2n - 1n,
+      sentUnits: 301n,
+      averageIncomingUnits: BigInt(max),
+      averageOutgoingUnits: 100n,
+    });
+  });
+
+  it('isola grupos de mesmo nome quando um é identificado só pela descrição', () => {
+    const txs = [
+      makeTx({ id: 'i1', date: '2026-03-01', amountInUnits: 150, direction: 'in', description: 'Café Alfa', counterparty: 'Café Alfa' }),
+      makeTx({ id: 'i2', date: '2026-03-01', amountInUnits: 275, direction: 'out', description: 'Café Alfa' }),
+    ];
+    const { counterparties: [described, identified] } = buildCounterpartyAnalytics(txs);
+    expect(identified.displayName).toBe(described.displayName);
+    expect(buildCounterpartyHistory(txs, identified.key)).toMatchObject([
+      { transactionCount: 1, receivedUnits: 150n, sentUnits: 0n },
+    ]);
+    expect(buildCounterpartyHistory(txs, described.key)).toMatchObject([
+      { transactionCount: 1, receivedUnits: 0n, sentUnits: 275n },
+    ]);
+  });
+
+  it('mantém o histórico coerente com a busca, a frequência, a titularidade e a ordenação', () => {
+    const txs = [
+      makeTx({ id: 'f1', date: '2026-01-01', amountInUnits: 200, direction: 'in', description: 'Pix', counterparty: 'Conta Alfa', ownTransfer: true }),
+      makeTx({ id: 'f2', date: '2026-02-01', amountInUnits: 350, direction: 'out', description: 'Pix', counterparty: 'Conta Alfa' }),
+      makeTx({ id: 'f3', date: '2026-01-01', amountInUnits: 500, direction: 'in', description: 'Pix', counterparty: 'Conta Beta', ownTransfer: true }),
+      makeTx({ id: 'f4', date: '2026-02-01', amountInUnits: 600, direction: 'out', description: 'Pix', counterparty: 'Conta Beta', ownTransfer: true }),
+      makeTx({ id: 'f5', date: '2026-02-01', amountInUnits: 700, direction: 'in', description: 'Pix', counterparty: 'Conta Gama' }),
+      makeTx({ id: 'f6', date: '2026-02-01', amountInUnits: 800, direction: 'in', description: 'Pix', counterparty: 'Joana' }),
+      makeTx({ id: 'f7', date: '2026-02-02', amountInUnits: 100, direction: 'out', description: 'Pix', counterparty: 'Joana' }),
+    ];
+    const { counterparties } = buildCounterpartyAnalytics(txs);
+    const visible = selectCounterparties(counterparties, {
+      search: ' CONTA ', recurrence: 'recurring', account: 'third', sort: 'received',
+    });
+    const own = selectCounterparties(counterparties, {
+      search: 'conta', recurrence: 'recurring', account: 'own', sort: 'sent',
+    });
+
+    expect(visible.map(cp => cp.key)).toEqual(['cp:conta alfa']);
+    expect(own.map(cp => cp.key)).toEqual(['cp:conta beta']);
+    for (const cp of [...visible, ...own]) {
+      const months = buildCounterpartyHistory(txs, cp.key);
+      expect(months.reduce((count, month) => count + month.transactionCount, 0)).toBe(cp.transactionCount);
+      expect(months.reduce((sent, month) => sent + month.sentUnits, 0n)).toBe(cp.sentUnits);
+      expect(months.reduce((received, month) => received + month.receivedUnits, 0n)).toBe(cp.receivedUnits);
+    }
+
+    const sorted = selectCounterparties(counterparties, {
+      search: '', recurrence: 'all', account: 'all', sort: 'received',
+    });
+    expect(sorted.map(cp => cp.key)).toEqual(['cp:joana', 'cp:conta gama', 'cp:conta beta', 'cp:conta alfa']);
+    expect(counterparties[0].key).toBe('cp:conta beta');
+  });
+});
 
 describe('analytics (summary, counterparties e insights)', () => {
   it('retorna estruturas vazias e zeros quando não há transações', () => {

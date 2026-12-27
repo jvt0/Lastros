@@ -86,6 +86,10 @@
     margin-bottom: 26px;
   }
 
+  .overview-section .page-head {
+    margin-bottom: 12px;
+  }
+
   .summary-grid {
     display: grid;
     gap: 14px;
@@ -97,6 +101,7 @@
     flex-direction: column;
     justify-content: space-between;
     gap: 6px;
+    padding-block: 14px;
   }
 
   .hero {
@@ -133,6 +138,10 @@
   @media (max-width: 760px) {
     .overview-section {
       margin-bottom: 22px;
+    }
+
+    .card {
+      padding-block: 10px;
     }
 
     .summary-grid {

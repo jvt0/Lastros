@@ -26,19 +26,35 @@ export type CounterpartyAnalytics = {
   maxVolumeUnits: bigint;
 };
 
-type MutableGroup = {
-  key: string;
-  nameCounts: Map<string, number>;
+type MovementTotals = {
   transactionCount: number;
   incomingCount: number;
   outgoingCount: number;
   sentUnits: bigint;
   receivedUnits: bigint;
+};
+
+type MutableGroup = MovementTotals & {
+  key: string;
+  nameCounts: Map<string, number>;
   ownTransfer: boolean;
   banks: Set<string>;
   firstDate: string;
   lastDate: string;
   isIdentified: boolean;
+};
+
+type CounterpartyMonth = MovementTotals & {
+  month: string;
+  averageIncomingUnits: bigint | null;
+  averageOutgoingUnits: bigint | null;
+};
+
+type CounterpartyFilters = {
+  search: string;
+  recurrence: 'all' | 'recurring';
+  account: 'all' | 'third' | 'own';
+  sort: 'volume' | 'freq' | 'sent' | 'received';
 };
 
 function resolveGroupingKey(tx: Transaction): { key: string; label: string; isIdentified: boolean } | null {
@@ -99,6 +115,18 @@ function compareBigIntDesc(a: bigint, b: bigint): number {
   return b > a ? 1 : -1;
 }
 
+function addMovement(totals: MovementTotals, tx: Transaction): void {
+  const units = BigInt(tx.amountInUnits);
+  totals.transactionCount += 1;
+  if (tx.direction === 'in') {
+    totals.incomingCount += 1;
+    totals.receivedUnits += units;
+  } else {
+    totals.outgoingCount += 1;
+    totals.sentUnits += units;
+  }
+}
+
 export function buildCounterpartyAnalytics(transactions: Iterable<Transaction>): CounterpartyAnalytics {
   const groups = new Map<string, MutableGroup>();
   let unidentifiedTransactionCount = 0;
@@ -114,7 +142,6 @@ export function buildCounterpartyAnalytics(transactions: Iterable<Transaction>):
       unidentifiedTransactionCount += 1;
     }
 
-    const units = BigInt(tx.amountInUnits);
     const bankLabel = tx.bankName ?? (tx.source === 'inter' ? 'Inter' : tx.source === 'nubank' ? 'Nubank' : tx.source);
     let group = groups.get(resolved.key);
 
@@ -143,14 +170,7 @@ export function buildCounterpartyAnalytics(transactions: Iterable<Transaction>):
       group.isIdentified = group.isIdentified || resolved.isIdentified;
     }
 
-    group.transactionCount += 1;
-    if (tx.direction === 'in') {
-      group.incomingCount += 1;
-      group.receivedUnits += units;
-    } else {
-      group.outgoingCount += 1;
-      group.sentUnits += units;
-    }
+    addMovement(group, tx);
   }
 
   let totalVolumeUnits = 0n;
@@ -200,4 +220,66 @@ export function buildCounterpartyAnalytics(transactions: Iterable<Transaction>):
     totalVolumeUnits,
     maxVolumeUnits,
   };
+}
+
+function averageUnits(total: bigint, count: number): bigint | null {
+  if (count === 0) return null;
+  const divisor = BigInt(count);
+  // Arredonda ao centavo mais próximo, com meio centavo para cima.
+  return (total + divisor / 2n) / divisor;
+}
+
+export function buildCounterpartyHistory(
+  transactions: Iterable<Transaction>,
+  key: string,
+): CounterpartyMonth[] {
+  const months = new Map<string, MovementTotals>();
+
+  for (const tx of transactions) {
+    if (resolveGroupingKey(tx)?.key !== key) continue;
+
+    const month = tx.date.slice(0, 7);
+    let totals = months.get(month);
+    if (!totals) {
+      totals = { transactionCount: 0, incomingCount: 0, outgoingCount: 0, sentUnits: 0n, receivedUnits: 0n };
+      months.set(month, totals);
+    }
+    addMovement(totals, tx);
+  }
+
+  return [...months.entries()]
+    .sort(([a], [b]) => b.localeCompare(a))
+    .map(([month, totals]) => ({
+      month,
+      ...totals,
+      averageIncomingUnits: averageUnits(totals.receivedUnits, totals.incomingCount),
+      averageOutgoingUnits: averageUnits(totals.sentUnits, totals.outgoingCount),
+    }));
+}
+
+export function selectCounterparties(
+  counterparties: readonly CounterpartySummary[],
+  filters: CounterpartyFilters,
+): CounterpartySummary[] {
+  const query = filters.search.trim().toLowerCase();
+  const items = counterparties.filter(cp => {
+    if (filters.recurrence === 'recurring' && cp.transactionCount < 2) return false;
+    if (filters.account === 'third' && cp.ownTransfer) return false;
+    if (filters.account === 'own' && !cp.ownTransfer) return false;
+    if (query && !cp.displayName.toLowerCase().includes(query)) return false;
+    return true;
+  });
+
+  return items.sort((a, b) => {
+    if (filters.sort === 'freq') {
+      return b.transactionCount - a.transactionCount || compareBigIntDesc(a.volumeUnits, b.volumeUnits);
+    }
+    if (filters.sort === 'sent') {
+      return compareBigIntDesc(a.sentUnits, b.sentUnits) || b.transactionCount - a.transactionCount;
+    }
+    if (filters.sort === 'received') {
+      return compareBigIntDesc(a.receivedUnits, b.receivedUnits) || b.transactionCount - a.transactionCount;
+    }
+    return compareBigIntDesc(a.volumeUnits, b.volumeUnits) || b.transactionCount - a.transactionCount;
+  });
 }

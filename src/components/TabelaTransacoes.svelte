@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { TransacaoView } from '../stores/financeStore.svelte'
-  import { parseBrlAmount } from '../normalization/amount'
+  import { countActiveTransactionFilters, defaultTransactionFilters, matchesTransactionValue } from '../analytics/transactionFilters'
+  import FiltroValor from './FiltroValor.svelte'
   import { formatMoney, summarizeAmounts } from '../utils/money'
 
   interface Props {
@@ -14,89 +15,65 @@
   const PAGE_SIZE = 200
 
   // ── Filtros ──────────────────────────────────────────────────
-  let filterBanco   = $state('')
-  let filterTipo    = $state('')
-  let filterPropria = $state('')
-  let filterMinVal  = $state('')
-  let search        = $state('')
-
-  // ── Ordenação ────────────────────────────────────────────────
-  let sortChoice = $state<'date-desc' | 'date-asc' | 'val-desc' | 'val-asc'>('date-desc')
+  let filters = $state(defaultTransactionFilters())
 
   // ── Paginação ────────────────────────────────────────────────
   let page = $state(0)
   function resetPage() { page = 0 }
 
   // ── Contagem de filtros ativos ───────────────────────────────
-  const activeFilterCount = $derived(
-    (filterBanco ? 1 : 0) +
-    (filterTipo ? 1 : 0) +
-    (filterPropria ? 1 : 0) +
-    (filterMinVal ? 1 : 0) +
-    (search.trim() ? 1 : 0) +
-    (sortChoice !== 'date-desc' ? 1 : 0)
-  )
+  const activeFilterCount = $derived(countActiveTransactionFilters(filters))
 
   function clearFilters() {
-    filterBanco = ''
-    filterTipo = ''
-    filterPropria = ''
-    filterMinVal = ''
-    search = ''
-    sortChoice = 'date-desc'
+    filters = defaultTransactionFilters()
     resetPage()
   }
 
   // ── Pipeline de filtros nomeados ─────────────────────────────
   const byBanco = $derived(
-    filterBanco
-      ? transacoes.filter(t => t.banco_origem === filterBanco)
+    filters.bank
+      ? transacoes.filter(t => t.banco_origem === filters.bank)
       : transacoes
   )
 
   const byTipo = $derived(
-    filterTipo === 'entrada' ? byBanco.filter(t => t.valorEmCentavos > 0) :
-    filterTipo === 'saida'   ? byBanco.filter(t => t.valorEmCentavos < 0) :
+    filters.type === 'entrada' ? byBanco.filter(t => t.valorEmCentavos > 0) :
+    filters.type === 'saida'   ? byBanco.filter(t => t.valorEmCentavos < 0) :
     byBanco
   )
 
   const byPropria = $derived(
-    filterPropria === 'sim' ? byTipo.filter(t =>  t.propria) :
-    filterPropria === 'nao' ? byTipo.filter(t => !t.propria) :
+    filters.account === 'sim' ? byTipo.filter(t =>  t.propria) :
+    filters.account === 'nao' ? byTipo.filter(t => !t.propria) :
     byTipo
   )
 
-  const minCentavos = $derived.by(() => {
-    if (!filterMinVal) return 0
-    try {
-      return parseBrlAmount(filterMinVal, '.').signedUnits
-    } catch {
-      return 0
-    }
+  const byValue = $derived.by(() => {
+    const value = filters.value
+    return value ? byPropria.filter(t => matchesTransactionValue(t.valorEmCentavos, value)) : byPropria
   })
-  const byMinVal = $derived(byPropria.filter(t => Math.abs(t.valorEmCentavos) >= minCentavos))
 
   const bySearch = $derived(
-    search
-      ? byMinVal.filter(t => {
-          const q = search.toLowerCase()
+    filters.search.trim()
+      ? byValue.filter(t => {
+          const q = filters.search.toLowerCase()
           return t.destinatario.toLowerCase().includes(q)
               || t.descricao.toLowerCase().includes(q)
         })
-      : byMinVal
+      : byValue
   )
 
   const sorted: TransacaoView[] = $derived.by(() => {
     const rows = [...bySearch]
-    if (sortChoice === 'date-desc' || sortChoice === 'date-asc') {
+    if (filters.sort === 'date-desc' || filters.sort === 'date-asc') {
       return rows.sort((a, b) =>
-        sortChoice === 'date-desc'
+        filters.sort === 'date-desc'
           ? b.data.localeCompare(a.data)
           : a.data.localeCompare(b.data)
       )
     }
     return rows.sort((a, b) =>
-      sortChoice === 'val-desc'
+      filters.sort === 'val-desc'
         ? Math.abs(b.valorEmCentavos) - Math.abs(a.valorEmCentavos)
         : Math.abs(a.valorEmCentavos) - Math.abs(b.valorEmCentavos)
     )
@@ -139,14 +116,14 @@
       type="text"
       placeholder="Buscar nome ou descrição"
       aria-label="Buscar nome ou descrição"
-      bind:value={search}
+      bind:value={filters.search}
       oninput={resetPage}
     />
 
     <select
       id="{prefix}-banco"
       aria-label="Banco"
-      bind:value={filterBanco}
+      bind:value={filters.bank}
       onchange={resetPage}
     >
       <option value="">Todos os bancos</option>
@@ -157,7 +134,7 @@
     <select
       id="{prefix}-tipo"
       aria-label="Tipo"
-      bind:value={filterTipo}
+      bind:value={filters.type}
       onchange={resetPage}
     >
       <option value="">Todos os tipos</option>
@@ -168,7 +145,7 @@
     <select
       id="{prefix}-propria"
       aria-label="Conta"
-      bind:value={filterPropria}
+      bind:value={filters.account}
       onchange={resetPage}
     >
       <option value="">Todas as contas</option>
@@ -176,22 +153,14 @@
       <option value="nao">Terceiros</option>
     </select>
 
-    <input
-      id="{prefix}-minval"
-      class="minval-input"
-      type="number"
-      placeholder="Valor mín. (R$)"
-      aria-label="Valor mínimo em reais"
-      min="0"
-      step="0.01"
-      value={filterMinVal}
-      oninput={(event) => { filterMinVal = event.currentTarget.value; resetPage() }}
-    />
+    <div class="value-filter">
+      <FiltroValor id="{prefix}-value" value={filters.value} onapply={(value) => { filters.value = value; resetPage() }} />
+    </div>
 
     <select
       id="{prefix}-sort"
       aria-label="Ordenação"
-      bind:value={sortChoice}
+      bind:value={filters.sort}
       onchange={resetPage}
     >
       <option value="date-desc">Mais recentes</option>
@@ -200,11 +169,9 @@
       <option value="val-asc">Menor valor</option>
     </select>
 
-    {#if activeFilterCount > 0}
-      <button type="button" class="clear-btn" onclick={clearFilters}>
-        Limpar
-      </button>
-    {/if}
+    <button type="button" class="clear-btn" disabled={activeFilterCount === 0} onclick={clearFilters}>
+      Limpar
+    </button>
   </div>
 {/snippet}
 
@@ -410,13 +377,21 @@
     font-size: 14px;
   }
 
-  .search-input {
-    flex: 1 1 200px;
-    min-width: 140px;
-  }
+  @media (width > 760px) {
+    .search-input {
+      flex: 1 1 220px;
+      min-width: 220px;
+    }
 
-  .minval-input {
-    width: 145px;
+    .tools > select,
+    .tools > .clear-btn {
+      flex: 0 0 auto;
+    }
+
+    .value-filter {
+      flex: 0 0 144px;
+      width: 144px;
+    }
   }
 
   .clear-btn {
@@ -427,7 +402,7 @@
     white-space: nowrap;
   }
 
-  .clear-btn:hover {
+  .clear-btn:hover:not(:disabled) {
     color: var(--text);
   }
 

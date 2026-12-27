@@ -1,0 +1,125 @@
+import { describe, expect, it } from 'vitest'
+import {
+  amountPasteText, countActiveTransactionFilters, defaultTransactionFilters, formatAmountEdit,
+  matchesTransactionValue, normalizeTransactionAmount, parseTransactionAmount, resolveTransactionValueFilter,
+  type TransactionFilters,
+} from './transactionFilters'
+
+describe('filtros ativos de Transações', () => {
+  it.each([
+    ['bank', 'Inter'],
+    ['type', 'entrada'],
+    ['account', 'sim'],
+    ['search', 'Pix'],
+    ['sort', 'val-desc'],
+  ] as const)('desativa %s quando retorna ao padrão', (field, value) => {
+    const defaults = defaultTransactionFilters()
+    const changed = { ...defaults, [field]: value }
+    expect(countActiveTransactionFilters(changed)).toBe(1)
+    expect(countActiveTransactionFilters({ ...changed, [field]: defaults[field] })).toBe(0)
+  })
+
+  it('mantém ativos os outros filtros até a limpeza completa', () => {
+    let filters: TransactionFilters = {
+      bank: 'Inter', type: 'saida', account: 'nao', search: 'Pix', value: { mode: 'exact', cents: 1234 }, sort: 'date-asc',
+    }
+    expect(countActiveTransactionFilters(filters)).toBe(6)
+    filters.value = null
+    filters.search = ''
+    expect(countActiveTransactionFilters(filters)).toBe(4)
+    filters = defaultTransactionFilters()
+    expect(countActiveTransactionFilters(filters)).toBe(0)
+  })
+})
+
+describe('valor em reais', () => {
+  it.each([
+    ['10', '10', 1000],
+    ['1000', '1.000', 100000],
+    ['12345,6', '12.345,6', 1234560],
+    [',05', '0,05', 5],
+    ['90.071.992.547.409,91', '90.071.992.547.409,91', Number.MAX_SAFE_INTEGER],
+    ['0,00', '0,00', 0],
+    ['', '', null],
+  ] as const)('formata %j como %j e converte para centavos', (raw, value, cents) => {
+    expect(formatAmountEdit(raw, raw.length)?.value).toBe(value)
+    expect(parseTransactionAmount(value)).toBe(cents)
+  })
+
+  it('recusa excesso de casas decimais, separadores ambíguos e valores fora da faixa segura', () => {
+    expect(formatAmountEdit('1,234', 5)).toBeNull()
+    expect(formatAmountEdit('90.071.992.547.409,92', 21)).toBeNull()
+    expect(parseTransactionAmount('1.23')).toBeNull()
+    expect(parseTransactionAmount('1,234')).toBeNull()
+    expect(parseTransactionAmount('90.071.992.547.409,92')).toBeNull()
+  })
+
+  it('mantém a posição lógica do cursor e da seleção ao reagrupar milhares', () => {
+    expect(formatAmountEdit('12.9456,78', 4, 7)).toEqual({ value: '129.456,78', start: 3, end: 7 })
+    expect(formatAmountEdit('1234', 2)).toEqual({ value: '1.234', start: 3, end: 3 })
+  })
+
+  it.each([
+    [' R$ 1.234,56 ', '1234,56'],
+    ['12,3', '12,3'],
+    ['1.234', '1234'],
+    ['12.34', null],
+    ['123,456', null],
+    ['-12,34', null],
+  ])('valida o valor colado %j', (raw, value) => {
+    expect(amountPasteText(raw)).toBe(value)
+  })
+
+  it('normaliza valores positivos para duas casas sem preencher o campo vazio', () => {
+    expect(normalizeTransactionAmount('10')).toBe('10,00')
+    expect(normalizeTransactionAmount('12.345,6')).toBe('12.345,60')
+    expect(normalizeTransactionAmount('0,05')).toBe('0,05')
+    expect(normalizeTransactionAmount('0')).toBe('0')
+    expect(normalizeTransactionAmount('')).toBe('')
+  })
+})
+
+describe('restrição monetária de Transações', () => {
+  const signedCents = [-1235, -1234, -1233, 0, 1233, 1234, 1235]
+
+  it.each([
+    ['minimum', '12,34', '', [-1235, -1234, 1234, 1235]],
+    ['maximum', '12,34', '', [-1234, -1233, 0, 1233, 1234]],
+    ['exact', '12,34', '', [-1234, 1234]],
+    ['range', '12,33', '12,34', [-1234, -1233, 1233, 1234]],
+    ['range', '12,34', '12,34', [-1234, 1234]],
+    ['maximum', '0', '', [0]],
+    ['exact', '0', '', [0]],
+    ['range', '0', '0', [0]],
+  ] as const)('aplica %s de %j a %j com limites inclusivos nas duas direções', (mode, amount, upper, expected) => {
+    const filter = resolveTransactionValueFilter(mode, amount, upper)
+    expect(filter).toBeTruthy()
+    expect(signedCents.filter(value => filter && matchesTransactionValue(value, filter))).toEqual(expected)
+    expect(countActiveTransactionFilters({ ...defaultTransactionFilters(), value: filter ?? null })).toBe(1)
+  })
+
+  it.each([
+    ['range', '12,34', '12,33'],
+    ['range', '12,34', ''],
+    ['range', '', '0'],
+    ['maximum', '', ''],
+    ['exact', '', ''],
+    ['minimum', '12.34', ''],
+    ['exact', '90.071.992.547.409,92', ''],
+  ] as const)('recusa %s com valores inválidos ou incompletos %j e %j', (mode, amount, upper) => {
+    expect(resolveTransactionValueFilter(mode, amount, upper)).toBeUndefined()
+  })
+
+  it.each(['', '0', '0,00'])('trata mínimo %j como limpeza da restrição', amount => {
+    expect(resolveTransactionValueFilter('minimum', amount, '')).toBeNull()
+    expect(defaultTransactionFilters().value).toBeNull()
+  })
+
+  it('compara valores altos sem perder centavos', () => {
+    const filter = resolveTransactionValueFilter('exact', '90.071.992.547.409,91', '')
+    expect(filter).toEqual({ mode: 'exact', cents: Number.MAX_SAFE_INTEGER })
+    if (!filter) throw new Error('Filtro inválido')
+    expect(matchesTransactionValue(-Number.MAX_SAFE_INTEGER, filter)).toBe(true)
+    expect(matchesTransactionValue(Number.MAX_SAFE_INTEGER - 1, filter)).toBe(false)
+  })
+})
