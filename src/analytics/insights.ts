@@ -25,6 +25,37 @@ export type FinancialObservation = {
   description: string;
 };
 
+export type StructuredInsights = {
+  topExpenseConcentration: {
+    label: string;
+    amountUnits: bigint;
+    count: number;
+    shareBasisPoints: number;
+  } | null;
+  repeatedExpenses: {
+    patternCount: number;
+    transactionCount: number;
+    totalUnits: bigint;
+  } | null;
+  largestOutflow: {
+    amountUnits: bigint;
+    date: string;
+    target: string;
+  } | null;
+  peakOutflowMonth: {
+    month: string;
+    outgoingUnits: bigint;
+    transactionCount: number;
+  } | null;
+  ownTransfers: {
+    count: number;
+    incomingUnits: bigint;
+    outgoingUnits: bigint;
+  } | null;
+  possibleDuplicateCount: number;
+  recurringCounterpartyCount: number;
+};
+
 export type InsightsAnalytics = {
   topExpenseClusters: PatternRankItem[];
   topIncomeClusters: PatternRankItem[];
@@ -34,6 +65,7 @@ export type InsightsAnalytics = {
   largestInflow: Transaction | null;
   possibleDuplicateCount: number;
   observations: FinancialObservation[];
+  structured: StructuredInsights;
 };
 
 type ClusterAcc = {
@@ -72,7 +104,7 @@ function computeBasisPoints(part: bigint, total: bigint): number {
   return Number((part * 10000n + total / 2n) / total);
 }
 
-function formatPercentFromBps(bps: number): string {
+export function formatPercentFromBps(bps: number): string {
   const whole = Math.floor(bps / 100);
   const frac = Math.abs(bps % 100);
   return `${whole},${String(frac).padStart(2, '0')}%`;
@@ -124,6 +156,15 @@ export function buildInsightsAnalytics(transactions: Transaction[]): InsightsAna
       largestInflow: null,
       possibleDuplicateCount: 0,
       observations: [],
+      structured: {
+        topExpenseConcentration: null,
+        repeatedExpenses: null,
+        largestOutflow: null,
+        peakOutflowMonth: null,
+        ownTransfers: null,
+        possibleDuplicateCount: 0,
+        recurringCounterpartyCount: 0,
+      },
     };
   }
 
@@ -202,10 +243,30 @@ export function buildInsightsAnalytics(transactions: Transaction[]): InsightsAna
     }
   }
 
+  const allRepeatedExpenses = buildRankedList(
+    expenseClusters,
+    summary.externalOutgoingUnits,
+    2,
+    expenseClusters.size || 8,
+  );
   const topExpenseClusters = buildRankedList(expenseClusters, summary.externalOutgoingUnits, 1, 8);
   const topIncomeClusters = buildRankedList(incomeClusters, summary.externalIncomingUnits, 1, 8);
-  const recurringExpenses = buildRankedList(expenseClusters, summary.externalOutgoingUnits, 2, 8);
+  const recurringExpenses = allRepeatedExpenses.slice(0, 8);
   const monthlyCashflow = [...months.values()].sort((a, b) => b.month.localeCompare(a.month));
+
+  let peakOutflowMonth: StructuredInsights['peakOutflowMonth'] = null;
+  if (monthlyCashflow.length >= 2) {
+    const candidate = [...monthlyCashflow].sort((a, b) =>
+      b.outgoingUnits === a.outgoingUnits ? 0 : b.outgoingUnits > a.outgoingUnits ? 1 : -1,
+    )[0];
+    if (candidate && candidate.outgoingUnits > 0n) {
+      peakOutflowMonth = {
+        month: candidate.month,
+        outgoingUnits: candidate.outgoingUnits,
+        transactionCount: candidate.transactionCount,
+      };
+    }
+  }
 
   const observations: FinancialObservation[] = [];
 
@@ -241,13 +302,13 @@ export function buildInsightsAnalytics(transactions: Transaction[]): InsightsAna
     });
   }
 
-  if (recurringExpenses.length > 0) {
-    const recurringTotal = recurringExpenses.reduce((acc, item) => acc + item.amountUnits, 0n);
-    const recurringCount = recurringExpenses.reduce((acc, item) => acc + item.count, 0);
+  if (allRepeatedExpenses.length > 0) {
+    const recurringTotal = allRepeatedExpenses.reduce((acc, item) => acc + item.amountUnits, 0n);
+    const recurringCount = allRepeatedExpenses.reduce((acc, item) => acc + item.count, 0);
     observations.push({
       id: 'recurring-outflows',
       title: 'Saídas repetidas identificadas',
-      description: `${recurringExpenses.length} padrão(ões) com 2 ou mais saídas somam ${formatMoney(recurringTotal, 'BRL')} em ${recurringCount} lançamentos no período.`,
+      description: `${allRepeatedExpenses.length} padrão(ões) com 2 ou mais saídas somam ${formatMoney(recurringTotal, 'BRL')} em ${recurringCount} lançamentos no período.`,
     });
   }
 
@@ -260,17 +321,12 @@ export function buildInsightsAnalytics(transactions: Transaction[]): InsightsAna
     });
   }
 
-  if (monthlyCashflow.length >= 2) {
-    const highestOutflowMonth = [...monthlyCashflow].sort((a, b) =>
-      b.outgoingUnits === a.outgoingUnits ? 0 : b.outgoingUnits > a.outgoingUnits ? 1 : -1,
-    )[0];
-    if (highestOutflowMonth && highestOutflowMonth.outgoingUnits > 0n) {
-      observations.push({
-        id: 'peak-outflow-month',
-        title: 'Mês de maior desembolso',
-        description: `${formatMonthLabel(highestOutflowMonth.month)} registrou ${formatMoney(highestOutflowMonth.outgoingUnits, 'BRL')} em saídas (${highestOutflowMonth.transactionCount} lançamentos de terceiros).`,
-      });
-    }
+  if (peakOutflowMonth) {
+    observations.push({
+      id: 'peak-outflow-month',
+      title: 'Mês de maior desembolso',
+      description: `${formatMonthLabel(peakOutflowMonth.month)} registrou ${formatMoney(peakOutflowMonth.outgoingUnits, 'BRL')} em saídas (${peakOutflowMonth.transactionCount} lançamentos de terceiros).`,
+    });
   }
 
   if (possibleDuplicateCount > 0) {
@@ -290,6 +346,44 @@ export function buildInsightsAnalytics(transactions: Transaction[]): InsightsAna
     });
   }
 
+  const structured: StructuredInsights = {
+    topExpenseConcentration:
+      topExpenseClusters.length > 0 && summary.externalOutgoingUnits > 0n
+        ? {
+            label: topExpenseClusters[0].label,
+            amountUnits: topExpenseClusters[0].amountUnits,
+            count: topExpenseClusters[0].count,
+            shareBasisPoints: topExpenseClusters[0].shareBasisPoints,
+          }
+        : null,
+    repeatedExpenses:
+      allRepeatedExpenses.length > 0
+        ? {
+            patternCount: allRepeatedExpenses.length,
+            transactionCount: allRepeatedExpenses.reduce((acc, item) => acc + item.count, 0),
+            totalUnits: allRepeatedExpenses.reduce((acc, item) => acc + item.amountUnits, 0n),
+          }
+        : null,
+    largestOutflow: largestOutflow
+      ? {
+          amountUnits: BigInt(largestOutflow.amountInUnits),
+          date: largestOutflow.date,
+          target: largestOutflow.counterparty ?? largestOutflow.description,
+        }
+      : null,
+    peakOutflowMonth,
+    ownTransfers:
+      summary.ownTransferCount > 0
+        ? {
+            count: summary.ownTransferCount,
+            incomingUnits: summary.incomingUnits - summary.externalIncomingUnits,
+            outgoingUnits: summary.outgoingUnits - summary.externalOutgoingUnits,
+          }
+        : null,
+    possibleDuplicateCount,
+    recurringCounterpartyCount: cpStats.recurringCount,
+  };
+
   return {
     topExpenseClusters,
     topIncomeClusters,
@@ -299,5 +393,6 @@ export function buildInsightsAnalytics(transactions: Transaction[]): InsightsAna
     largestInflow,
     possibleDuplicateCount,
     observations,
+    structured,
   };
 }

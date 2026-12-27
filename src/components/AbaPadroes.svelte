@@ -1,10 +1,15 @@
 <script lang="ts">
   import type { Transaction } from '../domain/types'
-  import { buildInsightsAnalytics, type PatternRankItem } from '../analytics/insights'
+  import {
+    buildInsightsAnalytics,
+    formatPercentFromBps,
+    type PatternRankItem,
+  } from '../analytics/insights'
   import { buildSummaryAnalytics } from '../analytics/summary'
   import {
     PERIOD_OPTIONS,
     filterTransactionsByPeriod,
+    formatBrPeriodDate,
     formatBrPeriodRange,
     resolvePeriodRange,
     type PeriodPreset,
@@ -67,14 +72,11 @@
   })
 
   const pageSubtitle = $derived.by(() => {
+    if (resolvedPeriod.status === 'invalid_custom' || resolvedPeriod.status === 'incomplete_custom') {
+      return `Movimentações com terceiros · ${activeRangeText}`
+    }
     const txLabel = `${periodSummary.totalCount.toLocaleString('pt-BR')} ${periodSummary.totalCount === 1 ? 'lançamento' : 'lançamentos'}`
-    if (resolvedPeriod.status === 'all') {
-      return `Movimentações com terceiros · Todo o período (${activeRangeText}) · ${txLabel}`
-    }
-    if (resolvedPeriod.status === 'active') {
-      return `Movimentações com terceiros · ${resolvedPeriod.label} (${activeRangeText}) · ${txLabel}`
-    }
-    return `Movimentações com terceiros · ${resolvedPeriod.label} · ${activeRangeText}`
+    return `Movimentações com terceiros · ${activeRangeText} · ${txLabel}`
   })
 
   function fmtNet(net: bigint): string {
@@ -118,55 +120,45 @@
     const idx = Number(m) - 1
     return names[idx] ? `${names[idx]} ${y}` : `${m}/${y}`
   }
+
+  const hasStructuredInsights = $derived(
+    Boolean(
+      periodSummary.thirdPartyCount > 0 ||
+      insights.structured.ownTransfers ||
+      insights.structured.topExpenseConcentration ||
+      insights.structured.repeatedExpenses ||
+      insights.structured.largestOutflow ||
+      insights.structured.peakOutflowMonth ||
+      insights.structured.possibleDuplicateCount > 0 ||
+      insights.structured.recurringCounterpartyCount > 0
+    )
+  )
 </script>
 
-{#snippet periodControls(prefix: string)}
-  <div class="tools">
-    <div class="field-group preset-group">
-      <label class="field-label" for="{prefix}-pad-period">Período</label>
-      <select
-        id="{prefix}-pad-period"
-        aria-label="Período de análise"
-        bind:value={periodPreset}
-      >
-        {#each PERIOD_OPTIONS as opt (opt.value)}
-          <option value={opt.value}>{opt.label}</option>
-        {/each}
-      </select>
+{#snippet customDateFields(prefix: string)}
+  <div class="custom-range-fields">
+    <div class="field-group date-group">
+      <label class="field-label" for="{prefix}-pad-start">Data inicial</label>
+      <input
+        id="{prefix}-pad-start"
+        type="date"
+        aria-label="Data inicial"
+        bind:value={customStart}
+        min={baseSummary.firstDate ?? undefined}
+        max={customEnd || undefined}
+      />
     </div>
 
-    {#if periodPreset === 'custom'}
-      <div class="field-group date-group">
-        <label class="field-label" for="{prefix}-pad-start">Data inicial</label>
-        <input
-          id="{prefix}-pad-start"
-          type="date"
-          aria-label="Data inicial"
-          bind:value={customStart}
-          min={baseSummary.firstDate ?? undefined}
-          max={customEnd || undefined}
-        />
-      </div>
-
-      <div class="field-group date-group">
-        <label class="field-label" for="{prefix}-pad-end">Data final</label>
-        <input
-          id="{prefix}-pad-end"
-          type="date"
-          aria-label="Data final"
-          bind:value={customEnd}
-          min={customStart || (baseSummary.firstDate ?? undefined)}
-        />
-      </div>
-    {/if}
-
-    {#if isFiltered}
-      <div class="field-actions">
-        <button type="button" class="clear-btn" onclick={resetToAllPeriod}>
-          Ver todo o período
-        </button>
-      </div>
-    {/if}
+    <div class="field-group date-group">
+      <label class="field-label" for="{prefix}-pad-end">Data final</label>
+      <input
+        id="{prefix}-pad-end"
+        type="date"
+        aria-label="Data final"
+        bind:value={customEnd}
+        min={customStart || (baseSummary.firstDate ?? undefined)}
+      />
+    </div>
   </div>
 {/snippet}
 
@@ -201,24 +193,46 @@
       <path d="M3 7h7l2 2h9v11H3zM12 16v-5m-3 3 3-3 3 3"/>
     </svg>
     <h1 class="empty-title">Nenhum extrato carregado</h1>
-    <p class="empty-sub">Importe seus extratos para identificar padrões financeiros, rankings e observações baseadas nos lançamentos.</p>
+    <p class="empty-sub">Importe seus extratos para explorar análises financeiras, rankings e insights baseados nos lançamentos.</p>
     <button type="button" class="empty-btn" onclick={ongoUpload}>
       Adicionar extratos
     </button>
   </div>
 {:else}
-  <section aria-label="Padrões financeiros">
-    <div class="page-head">
-      <h1 class="page-title">Padrões financeiros</h1>
-      <p class="page-sub">{pageSubtitle}</p>
+  <section aria-label="Análises financeiras">
+    <!-- Cabeçalho com seletor à direita no Desktop -->
+    <div class="header-bar">
+      <div class="header-titles">
+        <h1 class="page-title">Análises financeiras</h1>
+        <p class="page-sub" aria-live="polite">{pageSubtitle}</p>
+      </div>
+
+      <div class="desktop-only header-period-controls">
+        {#if isFiltered}
+          <button type="button" class="clear-btn" onclick={resetToAllPeriod}>
+            Ver todo o período
+          </button>
+        {/if}
+        <select
+          id="desk-pad-period"
+          class="header-period-select"
+          aria-label="Período de análise"
+          bind:value={periodPreset}
+        >
+          {#each PERIOD_OPTIONS as opt (opt.value)}
+            <option value={opt.value}>{opt.label}</option>
+          {/each}
+        </select>
+      </div>
     </div>
 
-    <!-- Filtro de período Desktop -->
-    <div class="panel desktop-only filters-panel">
-      {@render periodControls('desk')}
-    </div>
+    {#if periodPreset === 'custom'}
+      <div class="panel desktop-only custom-period-bar">
+        {@render customDateFields('desk')}
+      </div>
+    {/if}
 
-    <!-- Filtro de período Mobile -->
+    <!-- Filtro recolhível no Mobile -->
     <details class="panel mobile-only mobile-filters" open={periodPreset === 'custom'}>
       <summary class="mobile-filters-summary">
         <span class="mobile-summary-label">
@@ -230,26 +244,40 @@
         <span class="chevron" aria-hidden="true">⌄</span>
       </summary>
       <div class="mobile-filters-body">
-        {@render periodControls('mob')}
+        <div class="mobile-tools">
+          <div class="field-group">
+            <label class="field-label" for="mob-pad-period">Período</label>
+            <select
+              id="mob-pad-period"
+              aria-label="Período de análise"
+              bind:value={periodPreset}
+            >
+              {#each PERIOD_OPTIONS as opt (opt.value)}
+                <option value={opt.value}>{opt.label}</option>
+              {/each}
+            </select>
+          </div>
+
+          {#if periodPreset === 'custom'}
+            {@render customDateFields('mob')}
+          {/if}
+
+          {#if isFiltered}
+            <button type="button" class="clear-btn mobile-reset-btn" onclick={resetToAllPeriod}>
+              Ver todo o período
+            </button>
+          {/if}
+        </div>
       </div>
     </details>
 
-    <!-- Barra de intervalo ativo -->
-    <div class="period-status-bar" aria-live="polite">
-      <div class="period-status-main">
-        <span class="period-status-label">Intervalo ativo:</span>
-        <strong class="mono period-status-range">{activeRangeText}</strong>
-        {#if isFiltered && resolvedPeriod.status === 'active'}
-          <span class="badge b-own">{resolvedPeriod.label}</span>
-        {/if}
-      </div>
-
-      {#if isFiltered}
-        <button type="button" class="quick-reset-link mobile-only-inline" onclick={resetToAllPeriod}>
+    {#if isFiltered && periodPreset !== 'custom'}
+      <div class="mobile-only mobile-quick-bar">
+        <button type="button" class="quick-reset-link" onclick={resetToAllPeriod}>
           Ver todo o período
         </button>
-      {/if}
-    </div>
+      </div>
+    {/if}
 
     {#if resolvedPeriod.status === 'invalid_custom'}
       <div class="period-alert period-alert-err" role="alert">
@@ -288,41 +316,7 @@
       </div>
 
     {:else}
-      <!-- Indicadores do período selecionado -->
-      <div class="kpi-grid" aria-label="Indicadores do período">
-        <div class="panel kpi-card kpi-hero">
-          <small class="kpi-label">Saldo líquido (terceiros)</small>
-          <div
-            class="money kpi-value"
-            class:val-green={periodSummary.externalNetUnits > 0n}
-            class:val-red={periodSummary.externalNetUnits < 0n}
-          >
-            {fmtNet(periodSummary.externalNetUnits)}
-          </div>
-        </div>
-
-        <div class="panel kpi-card">
-          <small class="kpi-label">Entradas (terceiros)</small>
-          <div class="money kpi-value val-green">{formatMoney(periodSummary.externalIncomingUnits, 'BRL')}</div>
-        </div>
-
-        <div class="panel kpi-card">
-          <small class="kpi-label">Saídas (terceiros)</small>
-          <div class="money kpi-value val-red">{formatMoney(periodSummary.externalOutgoingUnits, 'BRL')}</div>
-        </div>
-
-        <div class="panel kpi-card">
-          <small class="kpi-label">Lançamentos no período</small>
-          <div class="mono kpi-value">{periodSummary.totalCount.toLocaleString('pt-BR')}</div>
-          <small class="kpi-sub">
-            {periodSummary.thirdPartyCount.toLocaleString('pt-BR')} terceiros
-            {#if periodSummary.ownTransferCount > 0}
-              · {periodSummary.ownTransferCount.toLocaleString('pt-BR')} {periodSummary.ownTransferCount === 1 ? 'própria' : 'próprias'}
-            {/if}
-          </small>
-        </div>
-      </div>
-
+      <!-- 1. Rankings -->
       <div class="three-grid">
         {@render rankPanel(
           'Maiores destinos de saída',
@@ -349,6 +343,7 @@
         )}
       </div>
 
+      <!-- 2. Fluxo mensal original -->
       <div class="panel monthly-panel">
         <div class="monthly-head">
           <h2 class="panel-heading" style="margin-bottom:4px">Fluxo mensal (terceiros)</h2>
@@ -387,22 +382,154 @@
         {/if}
       </div>
 
-      <!--
-        Exceção preservada: apresentação visual original dos insights escritos
-        (card de observações estruturado com título em destaque mono/accent,
-        descrição com espaçamento amplo e divisores horizontais).
-      -->
-      <div class="obs-card">
-        <div class="obs-section-title">Observações baseadas nos lançamentos</div>
-        {#if insights.observations.length === 0}
-          <p class="pad-empty">Sem observações adicionais para os lançamentos do período.</p>
+      <!-- 3. Insights financeiros (painel único com linhas divididas, contexto à esquerda e valores à direita) -->
+      <div class="panel insights-panel">
+        <h2 class="panel-heading">Insights financeiros</h2>
+
+        {#if !hasStructuredInsights}
+          <p class="pad-empty">Sem insights adicionais para os lançamentos do período.</p>
         {:else}
-          {#each insights.observations as obs (obs.id)}
-            <div class="obs-item">
-              <div class="obs-titulo">{obs.title}</div>
-              <p class="obs-texto">{obs.description}</p>
-            </div>
-          {/each}
+          <div class="insights-list">
+            {#if periodSummary.thirdPartyCount > 0}
+              <div class="insight-row">
+                <div class="insight-left">
+                  <strong class="insight-title">Resultado líquido (excluindo próprias)</strong>
+                  <p class="insight-desc">
+                    Entradas <span class="mono val-green">+{formatMoney(periodSummary.externalIncomingUnits, 'BRL')}</span> · Saídas <span class="mono val-red">−{formatMoney(periodSummary.externalOutgoingUnits, 'BRL')}</span> ({periodSummary.thirdPartyCount.toLocaleString('pt-BR')} {periodSummary.thirdPartyCount === 1 ? 'lançamento' : 'lançamentos'} de terceiros).
+                  </p>
+                </div>
+                <div class="insight-right">
+                  <strong
+                    class="mono insight-val"
+                    class:val-green={periodSummary.externalNetUnits > 0n}
+                    class:val-red={periodSummary.externalNetUnits < 0n}
+                  >
+                    {fmtNet(periodSummary.externalNetUnits)}
+                  </strong>
+                </div>
+              </div>
+            {/if}
+
+            {#if insights.structured.topExpenseConcentration}
+              {@const conc = insights.structured.topExpenseConcentration}
+              <div class="insight-row">
+                <div class="insight-left">
+                  <strong class="insight-title">Maior concentração de saídas</strong>
+                  <p class="insight-desc">
+                    <span class="insight-entity">{conc.label}</span> em {conc.count} {conc.count === 1 ? 'lançamento' : 'lançamentos'} para terceiros.
+                  </p>
+                  <div class="bar-track insight-bar">
+                    <i
+                      class="bar-fill"
+                      style="width:{Math.min(100, Math.max(3, Math.round(conc.shareBasisPoints / 100)))}%"
+                    ></i>
+                  </div>
+                </div>
+                <div class="insight-right">
+                  <strong class="mono insight-val val-accent">{formatPercentFromBps(conc.shareBasisPoints)}</strong>
+                  <small class="mono insight-sub val-red">{formatMoney(conc.amountUnits, 'BRL')}</small>
+                </div>
+              </div>
+            {/if}
+
+            {#if insights.structured.repeatedExpenses}
+              {@const rep = insights.structured.repeatedExpenses}
+              <div class="insight-row">
+                <div class="insight-left">
+                  <strong class="insight-title">Saídas repetidas identificadas</strong>
+                  <p class="insight-desc">
+                    {rep.patternCount} {rep.patternCount === 1 ? 'padrão' : 'padrões'} com 2 ou mais saídas no período.
+                  </p>
+                </div>
+                <div class="insight-right">
+                  <strong class="mono insight-val val-red">{formatMoney(rep.totalUnits, 'BRL')}</strong>
+                  <small class="mono insight-sub">{rep.transactionCount} {rep.transactionCount === 1 ? 'lançamento' : 'lançamentos'}</small>
+                </div>
+              </div>
+            {/if}
+
+            {#if insights.structured.largestOutflow}
+              {@const largest = insights.structured.largestOutflow}
+              <div class="insight-row">
+                <div class="insight-left">
+                  <strong class="insight-title">Maior saída individual</strong>
+                  <p class="insight-desc">
+                    <span class="insight-entity">{largest.target}</span> em <span class="mono">{formatBrPeriodDate(largest.date)}</span>.
+                  </p>
+                </div>
+                <div class="insight-right">
+                  <strong class="mono insight-val val-red">{formatMoney(largest.amountUnits, 'BRL')}</strong>
+                </div>
+              </div>
+            {/if}
+
+            {#if insights.structured.peakOutflowMonth}
+              {@const peak = insights.structured.peakOutflowMonth}
+              <div class="insight-row">
+                <div class="insight-left">
+                  <strong class="insight-title">Mês de maior desembolso</strong>
+                  <p class="insight-desc">
+                    <span class="insight-entity">{fmtMonth(peak.month)}</span> ({peak.transactionCount} {peak.transactionCount === 1 ? 'lançamento' : 'lançamentos'} de terceiros).
+                  </p>
+                </div>
+                <div class="insight-right">
+                  <strong class="mono insight-val val-red">{formatMoney(peak.outgoingUnits, 'BRL')}</strong>
+                </div>
+              </div>
+            {/if}
+
+            {#if insights.structured.ownTransfers}
+              {@const own = insights.structured.ownTransfers}
+              <div class="insight-row">
+                <div class="insight-left">
+                  <strong class="insight-title">Transferências entre contas próprias</strong>
+                  <p class="insight-desc">
+                    <span class="mono">{formatMoney(own.incomingUnits, 'BRL')}</span> em entradas e <span class="mono">{formatMoney(own.outgoingUnits, 'BRL')}</span> em saídas isolados dos rankings e totais de terceiros.
+                  </p>
+                </div>
+                <div class="insight-right">
+                  <strong class="mono insight-val val-accent">
+                    {own.count} {own.count === 1 ? 'lançamento' : 'lançamentos'}
+                  </strong>
+                </div>
+              </div>
+            {/if}
+
+            {#if insights.structured.possibleDuplicateCount > 0}
+              <div class="insight-row">
+                <div class="insight-left">
+                  <strong class="insight-title">Possíveis duplicatas preservadas</strong>
+                  <p class="insight-desc">
+                    Lançamentos da mesma fonte que coincidem em data, valor e direção sem identificador bancário.
+                  </p>
+                </div>
+                <div class="insight-right">
+                  <strong class="mono insight-val val-accent">
+                    {insights.structured.possibleDuplicateCount} {insights.structured.possibleDuplicateCount === 1 ? 'lançamento' : 'lançamentos'}
+                  </strong>
+                </div>
+              </div>
+            {/if}
+
+            {#if periodSummary.thirdPartyCount === 0 &&
+              !insights.structured.ownTransfers &&
+              insights.structured.possibleDuplicateCount === 0 &&
+              insights.structured.recurringCounterpartyCount > 0}
+              <div class="insight-row">
+                <div class="insight-left">
+                  <strong class="insight-title">Contrapartes repetidas</strong>
+                  <p class="insight-desc">
+                    Contrapartes com dois ou mais lançamentos registrados no período.
+                  </p>
+                </div>
+                <div class="insight-right">
+                  <strong class="mono insight-val">
+                    {insights.structured.recurringCounterpartyCount}
+                  </strong>
+                </div>
+              </div>
+            {/if}
+          </div>
         {/if}
       </div>
     {/if}
@@ -410,12 +537,39 @@
 {/if}
 
 <style>
-  /* ── Controles de Período ── */
-  .filters-panel {
-    margin-bottom: 12px;
+  /* ── Cabeçalho e controles de período ── */
+  .header-bar {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 18px;
   }
 
-  .tools {
+  .header-titles {
+    min-width: 0;
+  }
+
+  .header-period-controls {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+
+  .header-period-select {
+    min-width: 215px;
+    background: var(--surface);
+    font-size: 14px;
+    color-scheme: dark;
+  }
+
+  .custom-period-bar {
+    margin-bottom: 16px;
+    padding: 14px 18px;
+  }
+
+  .custom-range-fields {
     display: flex;
     align-items: flex-end;
     gap: 12px;
@@ -429,13 +583,8 @@
     min-width: 0;
   }
 
-  .preset-group {
-    flex: 1 1 220px;
-    max-width: 300px;
-  }
-
   .date-group {
-    flex: 0 1 175px;
+    flex: 0 1 190px;
   }
 
   .field-label {
@@ -444,18 +593,13 @@
     color: var(--muted);
   }
 
-  .tools input,
-  .tools select {
+  .custom-range-fields input,
+  .mobile-tools select,
+  .mobile-tools input {
     background: var(--bg);
     font-size: 14px;
     width: 100%;
     color-scheme: dark;
-  }
-
-  .field-actions {
-    display: flex;
-    align-items: center;
-    margin-left: auto;
   }
 
   .clear-btn {
@@ -474,34 +618,6 @@
     color: var(--accent);
   }
 
-  /* ── Barra de intervalo ativo ── */
-  .period-status-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
-    margin-bottom: 16px;
-    padding: 0 2px;
-    font-size: 13px;
-  }
-
-  .period-status-main {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-
-  .period-status-label {
-    color: var(--muted);
-  }
-
-  .period-status-range {
-    color: var(--text);
-    font-size: 13px;
-  }
-
   .quick-reset-link {
     background: transparent;
     border: 1px solid rgba(237, 196, 78, 0.35);
@@ -512,10 +628,6 @@
     min-height: 36px;
     border-radius: 7px;
     white-space: nowrap;
-  }
-
-  .mobile-only-inline {
-    display: none;
   }
 
   /* ── Alertas e estados do período ── */
@@ -557,44 +669,6 @@
     margin-bottom: 18px;
   }
 
-  /* ── Indicadores (KPIs) do período ── */
-  .kpi-grid {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 14px;
-    margin-bottom: 18px;
-  }
-
-  .kpi-card {
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    gap: 6px;
-  }
-
-  .kpi-hero {
-    border-color: var(--border-hero);
-  }
-
-  .kpi-label {
-    color: var(--muted);
-    font-size: 13px;
-    line-height: 1.3;
-  }
-
-  .kpi-value {
-    font-size: clamp(16px, 1.8vw, 22px);
-    font-weight: 700;
-    white-space: nowrap;
-    line-height: 1.25;
-  }
-
-  .kpi-sub {
-    font-size: 12px;
-    color: var(--muted);
-    line-height: 1.3;
-  }
-
   /* ── Grid de Rankings ── */
   .three-grid {
     display: grid;
@@ -615,7 +689,6 @@
     color: var(--muted);
   }
 
-  /* ── Rankings ── */
   .rank-list {
     display: flex;
     flex-direction: column;
@@ -680,7 +753,7 @@
     border-radius: 5px;
   }
 
-  /* ── Fluxo mensal ── */
+  /* ── Fluxo mensal original ── */
   .monthly-panel {
     margin-bottom: 18px;
   }
@@ -764,50 +837,87 @@
     color: var(--red);
   }
 
-  /* ── Insights escritos — apresentação visual original preservada ── */
-  .obs-card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 20px;
+  .val-accent {
+    color: var(--accent);
   }
 
-  .obs-section-title {
-    font-size: 11px;
-    font-family: var(--font-mono);
-    color: var(--muted);
-    text-transform: uppercase;
-    letter-spacing: .8px;
-    margin-bottom: 16px;
+  /* ── Painel único de Insights financeiros ── */
+  .insights-panel {
+    padding: 18px 20px;
   }
 
-  .obs-item {
-    margin-bottom: 16px;
-    padding-bottom: 16px;
+  .insights-list {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .insight-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 13px 0;
     border-bottom: 1px solid var(--border);
   }
 
-  .obs-item:last-child {
+  .insight-row:first-child {
+    padding-top: 4px;
+  }
+
+  .insight-row:last-child {
     border-bottom: none;
-    margin-bottom: 0;
     padding-bottom: 0;
   }
 
-  .obs-titulo {
-    font-size: 11.5px;
-    font-family: var(--font-mono);
-    font-weight: 600;
-    color: var(--accent);
-    text-transform: uppercase;
-    letter-spacing: .6px;
-    margin-bottom: 5px;
+  .insight-left {
+    flex: 1 1 auto;
+    min-width: 0;
   }
 
-  .obs-texto {
-    font-size: 13.5px;
+  .insight-title {
+    display: block;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+    margin-bottom: 2px;
+  }
+
+  .insight-desc {
+    font-size: 13px;
     color: var(--muted);
-    line-height: 1.7;
+    line-height: 1.5;
     overflow-wrap: anywhere;
+  }
+
+  .insight-entity {
+    color: var(--text);
+    font-weight: 500;
+  }
+
+  .insight-bar {
+    margin-top: 8px;
+    max-width: 280px;
+  }
+
+  .insight-right {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+    flex-shrink: 0;
+    text-align: right;
+  }
+
+  .insight-val {
+    font-size: 15px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  .insight-sub {
+    font-size: 12px;
+    color: var(--muted);
+    white-space: nowrap;
   }
 
   .mobile-only {
@@ -817,10 +927,6 @@
   @media (max-width: 1024px) {
     .three-grid {
       grid-template-columns: 1fr;
-    }
-
-    .kpi-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
 
@@ -833,9 +939,8 @@
       display: block;
     }
 
-    .mobile-only-inline {
-      display: inline-flex;
-      align-items: center;
+    .header-bar {
+      margin-bottom: 12px;
     }
 
     .mobile-filters {
@@ -878,43 +983,35 @@
     }
 
     .mobile-filters-body {
-      padding: 8px 0 14px;
+      padding: 10px 0 14px;
       border-top: 1px solid var(--border);
     }
 
-    .tools {
+    .mobile-tools {
+      display: flex;
+      flex-direction: column;
       gap: 10px;
+    }
+
+    .custom-range-fields {
+      flex-direction: column;
       align-items: stretch;
+      gap: 10px;
     }
 
-    .preset-group,
-    .date-group,
-    .field-actions {
+    .date-group {
       flex: 1 1 100%;
-      max-width: 100%;
-      width: 100%;
-      margin-left: 0;
-    }
-
-    .field-actions .clear-btn {
       width: 100%;
     }
 
-    .kpi-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 8px;
+    .mobile-reset-btn {
+      width: 100%;
     }
 
-    .kpi-hero {
-      grid-column: 1 / -1;
-    }
-
-    .kpi-value {
-      font-size: 15px;
-    }
-
-    .kpi-hero .kpi-value {
-      font-size: clamp(20px, 6vw, 26px);
+    .mobile-quick-bar {
+      display: flex;
+      justify-content: flex-end;
+      margin-bottom: 12px;
     }
 
     .rank-amount {
@@ -926,14 +1023,31 @@
       gap: 10px;
     }
 
-    .obs-card {
+    .insights-panel {
       padding: 16px;
+    }
+
+    .insight-row {
+      gap: 12px;
+    }
+
+    .insight-bar {
+      max-width: 100%;
+    }
+
+    .insight-val {
+      font-size: 14px;
     }
   }
 
   @media (max-width: 359px) {
-    .kpi-grid {
-      grid-template-columns: 1fr;
+    .insight-row {
+      flex-direction: column;
+    }
+
+    .insight-right {
+      align-items: flex-start;
+      text-align: left;
     }
   }
 </style>

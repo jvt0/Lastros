@@ -13,7 +13,7 @@
   const tabs: Tab[] = [
     { id: 'transacoes', label: 'Transações' },
     { id: 'pessoas',    label: 'Pessoas'    },
-    { id: 'padroes',    label: 'Padrões'    },
+    { id: 'padroes',    label: 'Análises'   },
     { id: 'upload',     label: 'Importar'   },
   ]
 </script>

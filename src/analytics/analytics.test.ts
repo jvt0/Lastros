@@ -58,6 +58,15 @@ describe('analytics (summary, counterparties e insights)', () => {
       largestInflow: null,
       possibleDuplicateCount: 0,
       observations: [],
+      structured: {
+        topExpenseConcentration: null,
+        repeatedExpenses: null,
+        largestOutflow: null,
+        peakOutflowMonth: null,
+        ownTransfers: null,
+        possibleDuplicateCount: 0,
+        recurringCounterpartyCount: 0,
+      },
     });
   });
 
@@ -267,5 +276,69 @@ describe('analytics (summary, counterparties e insights)', () => {
     expect(ids).toContain('largest-outflow');
     expect(ids).toContain('peak-outflow-month');
     expect(ids).toContain('possible-duplicates');
+
+    expect(insights.structured).toEqual({
+      topExpenseConcentration: {
+        label: 'Imobiliaria Alfa',
+        amountUnits: 120000n,
+        count: 1,
+        shareBasisPoints: 9149,
+      },
+      repeatedExpenses: {
+        patternCount: 2,
+        transactionCount: 4,
+        totalUnits: 11160n,
+      },
+      largestOutflow: {
+        amountUnits: 120000n,
+        date: '2025-07-18',
+        target: 'Imobiliaria Alfa',
+      },
+      peakOutflowMonth: {
+        month: '2025-07',
+        outgoingUnits: 126570n,
+        transactionCount: 4,
+      },
+      ownTransfers: {
+        count: 1,
+        incomingUnits: 0n,
+        outgoingUnits: 500000n,
+      },
+      possibleDuplicateCount: 2,
+      recurringCounterpartyCount: 2,
+    });
+  });
+
+  it('contabiliza todos os padrões de saídas repetidas (além do limite de 8 do ranking) nos cálculos estruturados', () => {
+    const txs: Transaction[] = [];
+    for (let i = 1; i <= 10; i += 1) {
+      txs.push(
+        makeTx({
+          id: `r-${i}-a`,
+          date: '2025-08-05',
+          amountInUnits: i * 1000,
+          direction: 'out',
+          description: `Estabelecimento ${i}`,
+          counterparty: `Estabelecimento ${i}`,
+        }),
+        makeTx({
+          id: `r-${i}-b`,
+          date: '2025-08-20',
+          amountInUnits: i * 1000,
+          direction: 'out',
+          description: `Estabelecimento ${i}`,
+          counterparty: `Estabelecimento ${i}`,
+        }),
+      );
+    }
+
+    const insights = buildInsightsAnalytics(txs);
+    // O ranking visual mantém os top 8 maiores, mas o insight consolida todos os 10 padrões (20 lançamentos)
+    expect(insights.recurringExpenses).toHaveLength(8);
+    expect(insights.structured.repeatedExpenses).toEqual({
+      patternCount: 10,
+      transactionCount: 20,
+      totalUnits: 110000n,
+    });
   });
 });
