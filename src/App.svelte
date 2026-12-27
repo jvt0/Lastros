@@ -53,6 +53,7 @@
 <Header
   {totalTransacoes}
   totalArquivos={financeStore.arquivos.length}
+  showStatus={!financeStore.initialLoading && !financeStore.dataError}
   canExport={!financeStore.dataError && financeStore.transactions.length > 0}
   onexport={handleExportCsv}
 />
@@ -67,44 +68,46 @@
     <div class="feedback-error" role="alert">{financeStore.error}</div>
   {/if}
 
-  {#if activeTab === 'transacoes'}
-    {#if !financeStore.dataError}
-      {#if totalTransacoes > 0}
-        <ResumoCards
-          {totalTransacoes}
-          volume={summary.volume}
-          entradas={summary.incoming}
-          saidas={summary.outgoing}
-          arquivos={financeStore.arquivos.length}
-          firstDate={analyticsSummary.firstDate}
-          lastDate={analyticsSummary.lastDate}
+  {#if !financeStore.initialLoading}
+    {#if activeTab === 'transacoes'}
+      {#if !financeStore.dataError}
+        {#if totalTransacoes > 0}
+          <ResumoCards
+            {totalTransacoes}
+            volume={summary.volume}
+            entradas={summary.incoming}
+            saidas={summary.outgoing}
+            arquivos={financeStore.arquivos.length}
+            firstDate={analyticsSummary.firstDate}
+            lastDate={analyticsSummary.lastDate}
+          />
+        {/if}
+        <TabelaTransacoes
+          transacoes={financeStore.transacoes}
+          ongoUpload={() => (activeTab = 'upload')}
         />
       {/if}
-      <TabelaTransacoes
-        transacoes={financeStore.transacoes}
-        ongoUpload={() => (activeTab = 'upload')}
+
+    {:else if activeTab === 'pessoas'}
+      {#if !financeStore.dataError}
+        <AbaPessoas transactions={financeStore.transactions} ongoUpload={() => (activeTab = 'upload')} />
+      {/if}
+
+    {:else if activeTab === 'padroes'}
+      {#if !financeStore.dataError}
+        <AbaPadroes transactions={financeStore.transactions} ongoUpload={() => (activeTab = 'upload')} />
+      {/if}
+
+    {:else if activeTab === 'upload'}
+      <UploadZone
+        arquivos={financeStore.arquivos}
+        onremove={handleRemove}
+        onclearall={handleClearAll}
+        falhas={financeStore.falhasDeImportacao}
+        loading={financeStore.loading}
+        onfiles={financeStore.processUpload}
       />
     {/if}
-
-  {:else if activeTab === 'pessoas'}
-    {#if !financeStore.dataError}
-      <AbaPessoas transactions={financeStore.transactions} ongoUpload={() => (activeTab = 'upload')} />
-    {/if}
-
-  {:else if activeTab === 'padroes'}
-    {#if !financeStore.dataError}
-      <AbaPadroes transactions={financeStore.transactions} ongoUpload={() => (activeTab = 'upload')} />
-    {/if}
-
-  {:else if activeTab === 'upload'}
-    <UploadZone
-      arquivos={financeStore.arquivos}
-      onremove={handleRemove}
-      onclearall={handleClearAll}
-      falhas={financeStore.falhasDeImportacao}
-      loading={financeStore.loading}
-      onfiles={financeStore.processUpload}
-    />
   {/if}
 
   <footer class="app-footer">

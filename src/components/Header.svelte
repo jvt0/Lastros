@@ -2,11 +2,12 @@
   interface Props {
     totalTransacoes: number
     totalArquivos: number
+    showStatus?: boolean
     canExport?: boolean
     onexport?: () => void
   }
 
-  const { totalTransacoes, totalArquivos, canExport = false, onexport }: Props = $props()
+  const { totalTransacoes, totalArquivos, showStatus = true, canExport = false, onexport }: Props = $props()
 
   const loaded = $derived(totalTransacoes > 0)
 
@@ -25,7 +26,9 @@
     </div>
 
     <div class="header-actions">
-      <small class="status-text" class:loaded>{badgeText}</small>
+      {#if showStatus}
+        <small class="status-text" class:loaded>{badgeText}</small>
+      {/if}
       {#if canExport && onexport}
         <button type="button" class="export-btn" onclick={onexport}>
           ↓ Exportar CSV

@@ -5,7 +5,7 @@ import { buildCounterpartyAnalytics } from '../analytics/counterparties'
 import { buildInsightsAnalytics } from '../analytics/insights'
 import type { Transaction } from '../domain/types'
 import { serializeTransactionsToCsv } from '../utils/export'
-import { financeStore } from './financeStore.svelte'
+import { createFinanceStore, financeStore } from './financeStore.svelte'
 
 const nubank = 'Data,Valor,Identificador,Descrição'
 const inter = 'Data Lançamento;Histórico;Descrição;Valor;Saldo'
@@ -21,6 +21,32 @@ describe('financeStore', () => {
   })
 
   afterEach(() => vi.restoreAllMocks())
+
+  it.each(['preenchida', 'vazia', 'com falha de leitura'])(
+    'distingue a leitura inicial pendente de uma base %s',
+    async scenario => {
+      if (scenario === 'preenchida') {
+        await financeStore.processUpload(files(
+          ['teste.csv', `${nubank}\n01/08/2025,1.00,bank-a,Teste`],
+        ))
+      }
+      if (scenario === 'com falha de leitura') {
+        vi.spyOn(db, 'transaction').mockRejectedValueOnce(new Error('Falha sintética'))
+      }
+
+      const reloaded = createFinanceStore()
+      expect(reloaded.initialLoading).toBe(true)
+      expect(reloaded.transacoes).toEqual([])
+      expect(reloaded.dataError).toBeNull()
+
+      await vi.waitFor(() => expect(reloaded.initialLoading).toBe(false))
+      expect(reloaded.loading).toBe(false)
+      expect(reloaded.transacoes).toHaveLength(scenario === 'preenchida' ? 1 : 0)
+      expect(reloaded.dataError).toBe(scenario === 'com falha de leitura'
+        ? 'Não foi possível ler a base local. Falha sintética'
+        : null)
+    },
+  )
 
   it('deduplica extratos Nubank sobrepostos e preserva compras com identificadores diferentes', async () => {
     await financeStore.processUpload(files(

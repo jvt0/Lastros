@@ -81,12 +81,13 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-function createFinanceStore() {
+export function createFinanceStore() {
   let transacoes = $state<TransacaoView[]>([])
   let rawTransactions = $state<Transaction[]>([])
   let arquivos = $state<ArquivoView[]>([])
   let falhasDeImportacao = $state<ArquivoView[]>([])
   let loading = $state(true)
+  let initialLoading = $state(true)
   let dataError = $state<string | null>(null)
   let error = $state<string | null>(null)
 
@@ -206,7 +207,10 @@ function createFinanceStore() {
     }
   }
 
-  void loadData().finally(() => { loading = false })
+  void loadData().finally(() => {
+    initialLoading = false
+    loading = false
+  })
 
   return {
     get transacoes() { return transacoes },
@@ -214,6 +218,7 @@ function createFinanceStore() {
     get arquivos() { return arquivos },
     get falhasDeImportacao() { return falhasDeImportacao },
     get loading() { return loading },
+    get initialLoading() { return initialLoading },
     get dataError() { return dataError },
     get error() { return error },
     processUpload,
