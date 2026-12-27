@@ -11,19 +11,20 @@
   const { active, onchange }: Props = $props()
 
   const tabs: Tab[] = [
-    { id: 'transacoes', label: 'Transacoes'      },
-    { id: 'pessoas',    label: 'Pessoas'          },
-    { id: 'padroes',    label: 'Padroes'          },
-    { id: 'upload',     label: '+ Adicionar CSV'  },
+    { id: 'transacoes', label: 'Transações' },
+    { id: 'pessoas',    label: 'Pessoas'    },
+    { id: 'padroes',    label: 'Padrões'    },
+    { id: 'upload',     label: 'Importar'   },
   ]
 </script>
 
-<nav class="tabs">
+<nav class="nav" aria-label="Seções">
   {#each tabs as tab (tab.id)}
     <button
       type="button"
-      class="tab"
+      class="nav-btn"
       class:active={active === tab.id}
+      aria-current={active === tab.id ? 'page' : undefined}
       onclick={() => onchange(tab.id)}
     >
       {tab.label}
@@ -32,27 +33,62 @@
 </nav>
 
 <style>
-  .tabs {
+  .nav {
     display: flex;
-    gap: 2px;
-    margin-bottom: 20px;
+    gap: 8px;
     border-bottom: 1px solid var(--border);
+    margin-bottom: 24px;
   }
 
-  .tab {
-    /* reset button */
+  .nav-btn {
     background: none;
-    border: none;
-    border-bottom: 2px solid transparent;
-    /* visual */
-    padding: 10px 20px;
-    margin-bottom: -1px;
-    cursor: pointer;
+    border: 0;
+    border-radius: 0;
     color: var(--muted);
-    font-size: 13px;
-    font-family: 'IBM Plex Mono', monospace;
-    transition: all .15s;
+    border-bottom: 2px solid transparent;
+    padding: 10px 16px;
+    margin-bottom: -1px;
+    font-size: 15px;
+    font-weight: 500;
+    min-height: 44px;
+    white-space: nowrap;
   }
-  .tab:hover  { color: var(--text); }
-  .tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+
+  .nav-btn:hover {
+    color: var(--text);
+    border-color: transparent;
+  }
+
+  .nav-btn.active {
+    color: var(--accent);
+    border-bottom-color: var(--accent);
+    font-weight: 600;
+  }
+
+  @media (max-width: 760px) {
+    .nav {
+      gap: 4px;
+      justify-content: space-between;
+      margin-bottom: 18px;
+    }
+
+    .nav-btn {
+      flex: 1 1 auto;
+      min-width: 0;
+      padding: 10px 6px;
+      font-size: 13px;
+      text-align: center;
+    }
+  }
+
+  @media (max-width: 360px) {
+    .nav {
+      gap: 2px;
+    }
+
+    .nav-btn {
+      font-size: 12px;
+      padding: 10px 4px;
+    }
+  }
 </style>

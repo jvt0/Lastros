@@ -5,10 +5,11 @@
 
   interface Props {
     transacoes: TransacaoView[]
+    totalArquivos?: number
     ongoUpload: () => void
   }
 
-  const { transacoes, ongoUpload }: Props = $props()
+  const { transacoes, totalArquivos = 0, ongoUpload }: Props = $props()
 
   const PAGE_SIZE = 200
 
@@ -20,14 +21,30 @@
   let search        = $state('')
 
   // ── Ordenação ────────────────────────────────────────────────
-  let sortKey = $state<'date' | 'val'>('date')
-  let sortDir = $state<'asc' | 'desc'>('desc')
+  let sortChoice = $state<'date-desc' | 'date-asc' | 'val-desc' | 'val-asc'>('date-desc')
 
   // ── Paginação ────────────────────────────────────────────────
   let page = $state(0)
   function resetPage() { page = 0 }
-  function setSort(key: 'date' | 'val', dir: 'asc' | 'desc') {
-    sortKey = key; sortDir = dir; resetPage()
+
+  // ── Contagem de filtros ativos ───────────────────────────────
+  const activeFilterCount = $derived(
+    (filterBanco ? 1 : 0) +
+    (filterTipo ? 1 : 0) +
+    (filterPropria ? 1 : 0) +
+    (filterMinVal ? 1 : 0) +
+    (search.trim() ? 1 : 0) +
+    (sortChoice !== 'date-desc' ? 1 : 0)
+  )
+
+  function clearFilters() {
+    filterBanco = ''
+    filterTipo = ''
+    filterPropria = ''
+    filterMinVal = ''
+    search = ''
+    sortChoice = 'date-desc'
+    resetPage()
   }
 
   // ── Pipeline de filtros nomeados ─────────────────────────────
@@ -71,15 +88,15 @@
 
   const sorted: TransacaoView[] = $derived.by(() => {
     const rows = [...bySearch]
-    if (sortKey === 'date') {
+    if (sortChoice === 'date-desc' || sortChoice === 'date-asc') {
       return rows.sort((a, b) =>
-        sortDir === 'desc'
+        sortChoice === 'date-desc'
           ? b.data.localeCompare(a.data)
           : a.data.localeCompare(b.data)
       )
     }
     return rows.sort((a, b) =>
-      sortDir === 'desc'
+      sortChoice === 'val-desc'
         ? Math.abs(b.valorEmCentavos) - Math.abs(a.valorEmCentavos)
         : Math.abs(a.valorEmCentavos) - Math.abs(b.valorEmCentavos)
     )
@@ -88,12 +105,17 @@
   // ── Métricas e paginação derivadas ───────────────────────────
   const totalPages = $derived(Math.max(1, Math.ceil(sorted.length / PAGE_SIZE)))
   const pageRows   = $derived(sorted.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE))
-  const totals = $derived(summarizeAmounts(sorted.map(tx => tx.valorEmCentavos)))
+  const totals     = $derived(summarizeAmounts(sorted.map(tx => tx.valorEmCentavos)))
 
   /** Converte ISO 'yyyy-MM-dd' para 'dd/MM/yyyy'. Retorna a string original se já estiver em outro formato. */
   function fmtDate(iso: string): string {
     const [y, m, d] = iso.split('-')
     return d && m && y ? `${d}/${m}/${y}` : iso
+  }
+
+  function fmtSignedValue(valor: number): string {
+    const sign = valor < 0 ? '−' : valor > 0 ? '+' : ''
+    return `${sign}${formatMoney(Math.abs(valor), 'BRL')}`
   }
 </script>
 
@@ -109,291 +131,433 @@
   {/if}
 {/snippet}
 
-{#snippet valorCell(valor: number)}
-  <td class={valor >= 0 ? 'valor-pos' : 'valor-neg'}>
-    {valor >= 0 ? '+' : '-'}{formatMoney(Math.abs(valor), 'BRL')}
-  </td>
+{#snippet filterControls(prefix: string)}
+  <div class="tools">
+    <input
+      id="{prefix}-search"
+      class="search-input"
+      type="text"
+      placeholder="Buscar nome ou descrição"
+      aria-label="Buscar nome ou descrição"
+      bind:value={search}
+      oninput={resetPage}
+    />
+
+    <select
+      id="{prefix}-banco"
+      aria-label="Banco"
+      bind:value={filterBanco}
+      onchange={resetPage}
+    >
+      <option value="">Todos os bancos</option>
+      <option value="Inter">Inter</option>
+      <option value="Nubank">Nubank</option>
+    </select>
+
+    <select
+      id="{prefix}-tipo"
+      aria-label="Tipo"
+      bind:value={filterTipo}
+      onchange={resetPage}
+    >
+      <option value="">Todos os tipos</option>
+      <option value="entrada">Entradas</option>
+      <option value="saida">Saídas</option>
+    </select>
+
+    <select
+      id="{prefix}-propria"
+      aria-label="Conta"
+      bind:value={filterPropria}
+      onchange={resetPage}
+    >
+      <option value="">Todas as contas</option>
+      <option value="sim">Própria conta</option>
+      <option value="nao">Terceiros</option>
+    </select>
+
+    <input
+      id="{prefix}-minval"
+      class="minval-input"
+      type="number"
+      placeholder="Valor mín. (R$)"
+      aria-label="Valor mínimo em reais"
+      min="0"
+      step="0.01"
+      value={filterMinVal}
+      oninput={(event) => { filterMinVal = event.currentTarget.value; resetPage() }}
+    />
+
+    <select
+      id="{prefix}-sort"
+      aria-label="Ordenação"
+      bind:value={sortChoice}
+      onchange={resetPage}
+    >
+      <option value="date-desc">Mais recentes</option>
+      <option value="date-asc">Mais antigas</option>
+      <option value="val-desc">Maior valor</option>
+      <option value="val-asc">Menor valor</option>
+    </select>
+
+    {#if activeFilterCount > 0}
+      <button type="button" class="clear-btn" onclick={clearFilters}>
+        Limpar
+      </button>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet paginationNav()}
+  {#if totalPages > 1}
+    <nav class="pagination" aria-label="Paginação">
+      <button type="button" class="pb" aria-label="Página anterior" disabled={page === 0} onclick={() => page--}>&#8592;</button>
+
+      {#each { length: totalPages } as _, i (i)}
+        {#if i === 0 || i === totalPages - 1 || Math.abs(i - page) <= 2}
+          <button type="button" class="pb" class:active={i === page} onclick={() => (page = i)}>
+            {i + 1}
+          </button>
+        {:else if Math.abs(i - page) === 3}
+          <span class="pi">…</span>
+        {/if}
+      {/each}
+
+      <button type="button" class="pb" aria-label="Próxima página" disabled={page === totalPages - 1} onclick={() => page++}>&#8594;</button>
+    </nav>
+  {/if}
 {/snippet}
 
 <!-- ── Template ─────────────────────────────────────────────── -->
 
 {#if transacoes.length === 0}
   <div class="empty-state">
-    <div class="empty-icon">📂</div>
-    <div class="empty-title">Nenhum extrato carregado</div>
-    <div class="empty-sub">
-      Adicione arquivos CSV do Inter ou Nubank<br>
-      para comecar a visualizar suas transacoes.
-    </div>
+    <svg class="empty-svg" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M3 7h7l2 2h9v11H3zM12 16v-5m-3 3 3-3 3 3"/>
+    </svg>
+    <h1 class="empty-title">Nenhum extrato carregado</h1>
+    <p class="empty-sub">Importe extratos CSV do Inter ou Nubank para visualizar e analisar suas transações.</p>
     <button type="button" class="empty-btn" onclick={ongoUpload}>
       Adicionar extratos
     </button>
   </div>
 {:else}
-
-  <!-- Controles -->
-  <div class="controls">
-    <div class="cg">
-      <label class="cl" for="f-banco">Banco</label>
-      <select id="f-banco" bind:value={filterBanco} onchange={resetPage}>
-        <option value="">Todos</option>
-        <option>Nubank</option>
-        <option>Inter</option>
-      </select>
+  <section aria-label="Lista de transações">
+    <div class="section-header">
+      <h2 class="section-title">Transações</h2>
+      <small class="section-count">
+        {sorted.length.toLocaleString('pt-BR')} {sorted.length === 1 ? 'lançamento' : 'lançamentos'}
+        {#if totalArquivos > 0}
+          · {totalArquivos.toLocaleString('pt-BR')} {totalArquivos === 1 ? 'arquivo' : 'arquivos'}
+        {/if}
+      </small>
     </div>
 
-    <div class="cg">
-      <label class="cl" for="f-tipo">Tipo</label>
-      <select id="f-tipo" bind:value={filterTipo} onchange={resetPage}>
-        <option value="">Todos</option>
-        <option value="entrada">Entradas</option>
-        <option value="saida">Saidas</option>
-      </select>
+    <!-- Filtros Desktop -->
+    <div class="panel desktop-only filters-panel">
+      {@render filterControls('desk')}
     </div>
 
-    <div class="cg">
-      <label class="cl" for="f-propria">Conta</label>
-      <select id="f-propria" bind:value={filterPropria} onchange={resetPage}>
-        <option value="">Todas</option>
-        <option value="sim">Propria conta</option>
-        <option value="nao">Terceiros</option>
-      </select>
-    </div>
+    <!-- Filtros Celular (recolhíveis) -->
+    <details class="panel mobile-only mobile-filters">
+      <summary class="mobile-filters-summary">
+        <span>
+          Filtros e ordenação
+          {#if activeFilterCount > 0}
+            <span class="badge b-own" style="margin-left:6px">{activeFilterCount}</span>
+          {/if}
+        </span>
+        <span class="chevron" aria-hidden="true">⌄</span>
+      </summary>
+      <div class="mobile-filters-body">
+        {@render filterControls('mob')}
+      </div>
+    </details>
 
-    <div class="cg">
-      <label class="cl" for="f-minval">Valor min (R$)</label>
-      <input
-        id="f-minval"
-        type="number"
-        placeholder="0"
-        min="0"
-        step="0.01"
-        value={filterMinVal}
-        oninput={(event) => { filterMinVal = event.currentTarget.value; resetPage() }}
-        style="width:100px"
-      />
-    </div>
-
-    <div class="cg">
-      <label class="cl" for="f-search">Buscar</label>
-      <input
-        id="f-search"
-        type="text"
-        placeholder="Nome ou descricao..."
-        bind:value={search}
-        oninput={resetPage}
-        style="min-width:190px"
-      />
-    </div>
-
-    <div class="sort-group">
-      <span class="cl">Ordenar por</span>
-      <div class="sort-btns">
-        <button type="button" class="sb" class:active={sortKey==='date'&&sortDir==='desc'} onclick={() => setSort('date','desc')}>Data recente</button>
-        <button type="button" class="sb" class:active={sortKey==='date'&&sortDir==='asc'}  onclick={() => setSort('date','asc')} >Data antiga</button>
-        <button type="button" class="sb" class:active={sortKey==='val'&&sortDir==='desc'}  onclick={() => setSort('val','desc')} >Maior valor</button>
-        <button type="button" class="sb" class:active={sortKey==='val'&&sortDir==='asc'}   onclick={() => setSort('val','asc')}  >Menor valor</button>
+    <!-- Totais filtrados -->
+    <div class="totals-bar">
+      <span class="totals-label">Totais filtrados</span>
+      <div class="totals-values">
+        <span class="mono val-pos">+{formatMoney(totals.incoming, 'BRL')}</span>
+        <span class="mono val-neg">−{formatMoney(totals.outgoing, 'BRL')}</span>
       </div>
     </div>
-  </div>
 
-  <!-- Contagem + totais -->
-  <div class="count-info">
-    <span>{sorted.length.toLocaleString('pt-BR')} transacoes</span>
-    <span class="totals">
-      <span style="color:var(--green)">+{formatMoney(totals.incoming, 'BRL')}</span>
-      <span style="color:var(--red)">-{formatMoney(totals.outgoing, 'BRL')}</span>
-    </span>
-  </div>
+    {#if sorted.length === 0}
+      <div class="empty-state">
+        <h3 class="empty-title">Nenhuma transação encontrada</h3>
+        <p class="empty-sub">Ajuste ou limpe os filtros selecionados para exibir os lançamentos.</p>
+        <button type="button" class="clear-btn" onclick={clearFilters}>Limpar filtros</button>
+      </div>
+    {:else}
+      <!-- Tabela Desktop -->
+      <div class="panel table-panel desktop-only">
+        <div class="table-wrap">
+          <table class="tx-table">
+            <thead>
+              <tr>
+                <th>Data</th>
+                <th>Tipo</th>
+                <th>Contraparte</th>
+                <th>Descrição</th>
+                <th>Banco</th>
+                <th>Valor</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each pageRows as tx (tx.id)}
+                <tr class:tr-own={tx.propria}>
+                  <td class="mono date-cell">{fmtDate(tx.data)}</td>
+                  <td>
+                    <span class="badge tipo-{tx.tipo}">
+                      {tx.tipo === 'entrada' ? 'Entrada' : 'Saída'}
+                    </span>
+                  </td>
+                  <td class="cp-cell">
+                    <span class="cp-name">{tx.destinatario}</span>
+                    {#if tx.propria}
+                      <span class="badge b-own">própria</span>
+                    {/if}
+                  </td>
+                  <td class="desc-cell" title={tx.descricao}>{tx.descricao}</td>
+                  <td>{@render bancoBadge(tx.banco_origem)}</td>
+                  <td class="mono val-cell {tx.valorEmCentavos >= 0 ? 'val-pos' : 'val-neg'}">
+                    {fmtSignedValue(tx.valorEmCentavos)}
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+        {@render paginationNav()}
+      </div>
 
-  <!-- Tabela -->
-  <div class="table-container">
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>Data</th>
-            <th>Tipo</th>
-            <th>Destinatario</th>
-            <th>Descricao</th>
-            <th>Banco</th>
-            <th>Valor</th>
-          </tr>
-        </thead>
-        <tbody>
-          {#each pageRows as tx (tx.id)}
-            <tr class:tr-own={tx.propria}>
-              <td class="mono">{fmtDate(tx.data)}</td>
-              <td><span class="badge tipo-{tx.tipo}">{tx.tipo === 'entrada' ? 'ENTRADA' : 'SAÍDA'}</span></td>
-              <td>
-                {tx.destinatario}
-                {#if tx.propria}<span class="badge b-own" style="margin-left:6px">própria</span>{/if}
-              </td>
-              <td class="desc-cell">{tx.descricao}</td>
-              <td>{@render bancoBadge(tx.banco_origem)}</td>
-              {@render valorCell(tx.valorEmCentavos)}
-            </tr>
-          {/each}
-        </tbody>
-      </table>
-    </div>
-
-    {#if totalPages > 1}
-      <nav class="pagination" aria-label="Paginação">
-        <button type="button" class="pb" disabled={page === 0} onclick={() => page--}>&#8592;</button>
-
-        {#each { length: totalPages } as _, i (i)}
-          {#if i === 0 || i === totalPages - 1 || Math.abs(i - page) <= 2}
-            <button type="button" class="pb" class:active={i === page} onclick={() => (page = i)}>
-              {i + 1}
-            </button>
-          {:else if Math.abs(i - page) === 3}
-            <span class="pi">…</span>
-          {/if}
+      <!-- Lista Compacta Expansível no Celular -->
+      <div class="panel mobile-list-panel mobile-only">
+        {#each pageRows as tx (tx.id)}
+          <details class="tx-item" class:tx-own={tx.propria}>
+            <summary class="tx-summary">
+              <span class="tx-main">
+                <strong class="tx-name">{tx.destinatario}</strong>
+                <small class="tx-sub">
+                  {fmtDate(tx.data)} · {tx.banco_origem}
+                  {#if tx.propria}
+                    · <span class="own-inline">própria</span>
+                  {/if}
+                </small>
+              </span>
+              <span class="tx-right">
+                <span class="mono tx-amount {tx.valorEmCentavos >= 0 ? 'val-pos' : 'val-neg'}">
+                  {fmtSignedValue(tx.valorEmCentavos)}
+                </span>
+                <span class="tx-chevron" aria-hidden="true">⌄</span>
+              </span>
+            </summary>
+            <div class="tx-details">
+              <p class="tx-desc">{tx.descricao}</p>
+              <div class="tx-badges">
+                <span class="badge tipo-{tx.tipo}">{tx.tipo === 'entrada' ? 'Entrada' : 'Saída'}</span>
+                {@render bancoBadge(tx.banco_origem)}
+                {#if tx.propria}
+                  <span class="badge b-own">Própria conta</span>
+                {/if}
+              </div>
+            </div>
+          </details>
         {/each}
-
-        <button type="button" class="pb" disabled={page === totalPages - 1} onclick={() => page++}>&#8594;</button>
-      </nav>
+        {@render paginationNav()}
+      </div>
     {/if}
-  </div>
+  </section>
 {/if}
 
 <style>
-  /* ── Controles ── */
-  .controls {
+  .section-header {
     display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+  }
+
+  .section-title {
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: -0.2px;
+  }
+
+  .section-count {
+    color: var(--muted);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .filters-panel {
+    margin-bottom: 14px;
+  }
+
+  .tools {
+    display: flex;
+    align-items: center;
     gap: 10px;
     flex-wrap: wrap;
-    align-items: flex-end;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 13px 17px;
-    margin-bottom: 16px;
-  }
-  .cg { display: flex; flex-direction: column; gap: 4px; }
-  .cl {
-    font-size: 10px;
-    font-family: 'IBM Plex Mono', monospace;
-    color: var(--muted);
-    text-transform: uppercase;
-    letter-spacing: .6px;
   }
 
-  select,
-  input[type='text'],
-  input[type='number'] {
+  .tools input,
+  .tools select {
     background: var(--bg);
-    border: 1px solid var(--border);
+    font-size: 14px;
+  }
+
+  .search-input {
+    flex: 1 1 200px;
+    min-width: 140px;
+  }
+
+  .minval-input {
+    width: 145px;
+  }
+
+  .clear-btn {
+    background: transparent;
+    color: var(--muted);
+    font-size: 13px;
+    padding: 9px 14px;
+    white-space: nowrap;
+  }
+
+  .clear-btn:hover {
     color: var(--text);
-    padding: 7px 10px;
-    border-radius: 6px;
-    font-family: 'IBM Plex Mono', monospace;
-    font-size: 12px;
-    outline: none;
-    transition: border .15s;
   }
-  select:focus, input:focus { border-color: var(--accent); }
 
-  .sort-group { display: flex; flex-direction: column; gap: 4px; margin-left: auto; }
-  .sort-btns  { display: flex; gap: 5px; flex-wrap: wrap; }
-
-  .sb {
-    /* reset */
-    background: var(--bg);
-    border: 1px solid var(--border);
-    /* visual */
-    padding: 7px 12px;
-    border-radius: 6px;
-    cursor: pointer;
-    font-family: 'IBM Plex Mono', monospace;
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--muted);
-    transition: all .15s;
-    white-space: nowrap;
-  }
-  .sb.active            { background: var(--accent); color: #000; border-color: var(--accent); }
-  .sb:hover:not(.active){ color: var(--text); border-color: var(--muted); }
-
-  /* ── Contagem ── */
-  .count-info {
+  /* ── Totais filtrados ── */
+  .totals-bar {
     display: flex;
-    justify-content: space-between;
     align-items: center;
-    margin-bottom: 10px;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+    padding: 0 2px;
+    font-size: 13px;
   }
-  .count-info span {
-    font-family: 'IBM Plex Mono', monospace;
-    font-size: 11px;
+
+  .totals-label {
     color: var(--muted);
   }
-  .totals { display: flex; gap: 18px; }
 
-  /* ── Tabela ── */
-  .table-container { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
-  .table-wrap      { overflow-x: auto; max-height: 66vh; overflow-y: auto; }
-
-  table           { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-  thead           { position: sticky; top: 0; z-index: 10; }
-  th {
-    text-align: left;
-    padding: 10px 13px;
-    font-family: 'IBM Plex Mono', monospace;
-    font-size: 10px;
+  .totals-values {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
     font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: .8px;
-    color: var(--muted);
-    background: var(--surface);
-    border-bottom: 1px solid var(--border);
-    white-space: nowrap;
-    cursor: pointer;
   }
-  th:hover { color: var(--text); }
-  td       { padding: 9px 13px; border-bottom: 1px solid #1a1d23; vertical-align: middle; }
-  tr:last-child td        { border-bottom: none; }
-  tr:hover td             { background: var(--surface2); }
-  .tr-own td              { background: #1a1800; }
-  .tr-own:hover td        { background: #1f1e00; }
+
+  .val-pos {
+    color: var(--green);
+  }
+
+  .val-neg {
+    color: var(--red);
+  }
+
+  /* ── Tabela Desktop ── */
+  .table-panel {
+    padding: 0;
+    overflow: hidden;
+  }
+
+  .table-wrap {
+    overflow-x: auto;
+    max-height: 68vh;
+    overflow-y: auto;
+  }
+
+  .tx-table {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: left;
+    font-size: 14px;
+  }
+
+  .tx-table thead {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    background: var(--surface);
+  }
+
+  .tx-table th,
+  .tx-table td {
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: middle;
+  }
+
+  .tx-table th {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .tx-table th:last-child,
+  .tx-table td:last-child {
+    text-align: right;
+    white-space: nowrap;
+  }
+
+  .tx-table tbody tr:last-child td {
+    border-bottom: none;
+  }
+
+  .tx-table tbody tr:hover td {
+    background: var(--surface2);
+  }
+
+  .tr-own td {
+    background: rgba(237, 196, 78, 0.04);
+  }
+
+  .tr-own:hover td {
+    background: rgba(237, 196, 78, 0.08) !important;
+  }
+
+  .date-cell {
+    font-size: 13px;
+    white-space: nowrap;
+    color: var(--muted);
+  }
+
+  .cp-cell {
+    font-weight: 500;
+    max-width: 260px;
+  }
+
+  .cp-name {
+    margin-right: 6px;
+    overflow-wrap: anywhere;
+  }
 
   .desc-cell {
     color: var(--muted);
-    max-width: 300px;
+    max-width: 320px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .valor-pos {
-    color: var(--green);
-    font-family: 'IBM Plex Mono', monospace;
-    font-weight: 600;
-    white-space: nowrap;
+  .val-cell {
+    font-weight: 700;
+    font-size: 14px;
   }
-  .valor-neg {
-    color: var(--red);
-    font-family: 'IBM Plex Mono', monospace;
-    font-weight: 600;
-    white-space: nowrap;
-  }
-  .mono { font-family: 'IBM Plex Mono', monospace; }
 
-  /* ── Badges ── */
-  .badge {
-    display: inline-block;
-    padding: 2px 7px;
-    border-radius: 4px;
-    font-size: 10px;
-    font-family: 'IBM Plex Mono', monospace;
-    font-weight: 600;
-    white-space: nowrap;
+  /* ── Visibilidade Desktop vs Mobile ── */
+  .mobile-only {
+    display: none;
   }
-  .b-nu         { background: #8c56e618; color: #b892ff;        border: 1px solid #8c56e640; }
-  .b-inter      { background: #ff6b2218; color: #ff9966;        border: 1px solid #ff6b2240; }
-  .b-own        { background: #f0c04018; color: var(--accent);  border: 1px solid #f0c04050; }
-  .tipo-entrada { background: #4caf7d18; color: var(--green);   border: 1px solid #4caf7d40; }
-  .tipo-saida   { background: #e05c5c18; color: var(--red);     border: 1px solid #e05c5c40; }
 
   /* ── Paginação ── */
   .pagination {
@@ -401,26 +565,204 @@
     align-items: center;
     justify-content: center;
     gap: 6px;
-    padding: 11px;
+    padding: 12px;
     border-top: 1px solid var(--border);
     background: var(--surface);
     flex-wrap: wrap;
   }
+
   .pb {
-    /* reset */
     background: transparent;
-    border: 1px solid var(--border);
-    /* visual */
-    padding: 5px 11px;
-    border-radius: 5px;
-    cursor: pointer;
-    font-family: 'IBM Plex Mono', monospace;
-    font-size: 11px;
+    border: 1px solid var(--border-input);
+    padding: 8px 13px;
+    min-width: 44px;
+    min-height: 44px;
+    border-radius: 8px;
+    font-family: var(--font-mono);
+    font-size: 13px;
     color: var(--muted);
-    transition: all .15s;
   }
-  .pb:hover:not(:disabled) { color: var(--text); border-color: var(--muted); }
-  .pb.active               { background: var(--accent); color: #000; border-color: var(--accent); }
-  .pb:disabled             { opacity: .3; cursor: default; }
-  .pi { font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: var(--muted); padding: 0 4px; }
+
+  .pb:hover:not(:disabled) {
+    color: var(--text);
+    border-color: var(--accent);
+  }
+
+  .pb.active {
+    background: var(--accent);
+    color: var(--accent-ink);
+    border-color: var(--accent);
+    font-weight: 700;
+  }
+
+  .pi {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    color: var(--muted);
+    padding: 0 4px;
+  }
+
+  @media (max-width: 760px) {
+    .desktop-only {
+      display: none;
+    }
+
+    .mobile-only {
+      display: block;
+    }
+
+    .section-title {
+      font-size: 20px;
+    }
+
+    /* ── Filtros recolhíveis no celular ── */
+    .mobile-filters {
+      margin-bottom: 12px;
+      padding: 0 14px;
+    }
+
+    .mobile-filters-summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-height: 48px;
+      padding: 12px 0;
+      cursor: pointer;
+      list-style: none;
+      font-weight: 600;
+      font-size: 14px;
+    }
+
+    .mobile-filters-summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .mobile-filters[open] .chevron {
+      transform: rotate(180deg);
+    }
+
+    .chevron {
+      color: var(--muted);
+      transition: transform .15s;
+    }
+
+    .mobile-filters-body {
+      padding: 4px 0 14px;
+      border-top: 1px solid var(--border);
+    }
+
+    .tools {
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .tools > * {
+      flex: 1 1 100%;
+      max-width: 100%;
+      width: 100%;
+    }
+
+    /* ── Lista expansível compacta no celular ── */
+    .mobile-list-panel {
+      padding: 4px 14px;
+    }
+
+    .tx-item {
+      border-bottom: 1px solid var(--border);
+    }
+
+    .tx-item:last-of-type {
+      border-bottom: none;
+    }
+
+    .tx-summary {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      list-style: none;
+      padding: 12px 0;
+      min-height: 54px;
+      cursor: pointer;
+    }
+
+    .tx-summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .tx-main {
+      min-width: 0;
+      flex: 1 1 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .tx-name {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text);
+      overflow-wrap: anywhere;
+      line-height: 1.35;
+    }
+
+    .tx-sub {
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.3;
+    }
+
+    .own-inline {
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .tx-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .tx-amount {
+      font-size: 14px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .tx-chevron {
+      color: var(--muted);
+      font-size: 13px;
+      transition: transform .15s;
+    }
+
+    .tx-item[open] .tx-chevron {
+      transform: rotate(180deg);
+    }
+
+    .tx-details {
+      padding: 0 0 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .tx-desc {
+      font-size: 13px;
+      color: var(--muted);
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+
+    .tx-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .pagination {
+      margin: 0 -14px -4px;
+    }
+  }
 </style>

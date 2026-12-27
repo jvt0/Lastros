@@ -9,6 +9,7 @@
   import { financeStore } from './stores/financeStore.svelte'
   import { exportLocalBackup } from './utils/export'
   import { summarizeAmounts } from './utils/money'
+  import { buildSummaryAnalytics } from './analytics/summary'
 
   // ── Navegação ─────────────────────────────────────────────────
   let activeTab = $state<TabId>('transacoes')
@@ -16,6 +17,7 @@
   // ── Métricas derivadas do store real ──────────────────────────
   const totalTransacoes = $derived(financeStore.transacoes.length)
   const summary = $derived(summarizeAmounts(financeStore.transacoes.map(tx => tx.valorEmCentavos)))
+  const analyticsSummary = $derived(buildSummaryAnalytics(financeStore.transactions))
 
   // ── Toast ─────────────────────────────────────────────────────
   let toastMsg     = $state('')
@@ -40,7 +42,7 @@
     try {
       const exported = exportLocalBackup(financeStore.transactions)
       if (exported > 0) {
-        showToast(`${exported.toLocaleString('pt-BR')} transacoes exportadas em CSV`)
+        showToast(`${exported.toLocaleString('pt-BR')} transações exportadas em CSV`)
       }
     } catch {
       showToast('Falha ao exportar CSV', 'var(--red)')
@@ -55,26 +57,34 @@
   onexport={handleExportCsv}
 />
 
-<div class="main">
+<main class="shell">
   <Tabs active={activeTab} onchange={(tab) => (activeTab = tab)} />
 
   {#if financeStore.dataError}
-    <p class="feedback-error" role="alert">{financeStore.dataError}</p>
+    <div class="feedback-error" role="alert">{financeStore.dataError}</div>
   {/if}
   {#if financeStore.error}
-    <p class="feedback-error" role="alert">{financeStore.error}</p>
+    <div class="feedback-error" role="alert">{financeStore.error}</div>
   {/if}
 
   {#if activeTab === 'transacoes'}
     {#if !financeStore.dataError}
-      <ResumoCards
-        {totalTransacoes}
-        volume={summary.volume}
-        entradas={summary.incoming}
-        saidas={summary.outgoing}
-        arquivos={financeStore.arquivos.length}
+      {#if totalTransacoes > 0}
+        <ResumoCards
+          {totalTransacoes}
+          volume={summary.volume}
+          entradas={summary.incoming}
+          saidas={summary.outgoing}
+          arquivos={financeStore.arquivos.length}
+          firstDate={analyticsSummary.firstDate}
+          lastDate={analyticsSummary.lastDate}
+        />
+      {/if}
+      <TabelaTransacoes
+        transacoes={financeStore.transacoes}
+        totalArquivos={financeStore.arquivos.length}
+        ongoUpload={() => (activeTab = 'upload')}
       />
-      <TabelaTransacoes transacoes={financeStore.transacoes} ongoUpload={() => (activeTab = 'upload')} />
     {/if}
 
   {:else if activeTab === 'pessoas'}
@@ -97,7 +107,11 @@
       onfiles={financeStore.processUpload}
     />
   {/if}
-</div>
+
+  <footer class="app-footer">
+    Lastros · Processamento local no navegador · Seus extratos permanecem apenas neste dispositivo.
+  </footer>
+</main>
 
 <!-- Toast global -->
 <div class="toast" class:show={toastVisible} role="status" aria-live="polite">
@@ -106,27 +120,56 @@
 </div>
 
 <style>
-  .feedback-error { color: var(--red); margin-bottom: 16px; }
+  .feedback-error {
+    background: rgba(241, 139, 139, 0.1);
+    border: 1px solid rgba(241, 139, 139, 0.35);
+    color: var(--red);
+    border-radius: 10px;
+    padding: 12px 16px;
+    margin-bottom: 18px;
+    font-size: 14px;
+    overflow-wrap: anywhere;
+  }
+
+  .app-footer {
+    margin-top: 32px;
+    padding: 20px 0 8px;
+    border-top: 1px solid var(--border);
+    color: var(--muted);
+    font-size: 12px;
+  }
+
   .toast {
     position: fixed;
-    bottom: 24px;
-    right: 24px;
+    bottom: 20px;
+    right: 20px;
+    left: auto;
     z-index: 9999;
     background: var(--surface2);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 12px 18px;
-    font-family: 'IBM Plex Mono', monospace;
+    border: 1px solid var(--border-input);
+    border-radius: 10px;
+    padding: 12px 16px;
+    font-family: var(--font-mono);
     font-size: 12px;
     display: flex;
     align-items: center;
     gap: 10px;
     transform: translateY(80px);
     opacity: 0;
-    transition: all .3s;
+    transition: transform .25s ease, opacity .25s ease;
     pointer-events: none;
-    max-width: 360px;
+    max-width: min(360px, calc(100vw - 32px));
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
   }
   .toast.show { transform: translateY(0); opacity: 1; }
   .toast-dot  { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+
+  @media (max-width: 760px) {
+    .toast {
+      right: 16px;
+      left: 16px;
+      bottom: 16px;
+      max-width: none;
+    }
+  }
 </style>

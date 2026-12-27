@@ -12,74 +12,116 @@
 
   const badgeText = $derived(
     loaded
-      ? `${totalTransacoes.toLocaleString('pt-BR')} transacoes | ${totalArquivos} arquivo(s)`
-      : 'nenhum extrato carregado'
+      ? `${totalTransacoes.toLocaleString('pt-BR')} ${totalTransacoes === 1 ? 'transação' : 'transações'} · ${totalArquivos.toLocaleString('pt-BR')} ${totalArquivos === 1 ? 'arquivo' : 'arquivos'}`
+      : 'Nenhum extrato'
   )
 </script>
 
-<header>
-  <div>
-    <h1>// EXTRATO COMPLETO</h1>
-    <p>Analise de extratos bancarios &nbsp;&middot;&nbsp; Inter e Nubank</p>
-  </div>
-  <div class="header-right">
-    {#if canExport && onexport}
-      <button type="button" class="export-btn" onclick={onexport}>
-        Exportar CSV
-      </button>
-    {/if}
-    <div class="extra-badge" class:loaded>{badgeText}</div>
+<header class="site-header">
+  <div class="shell top">
+    <div class="brand-wrap">
+      <div class="brand">Lastros<span class="brand-dot">.</span></div>
+      <small class="brand-sub">Análise de extratos bancários</small>
+    </div>
+
+    <div class="header-actions">
+      <small class="status-text" class:loaded>{badgeText}</small>
+      {#if canExport && onexport}
+        <button type="button" class="export-btn" onclick={onexport}>
+          ↓ Exportar CSV
+        </button>
+      {/if}
+    </div>
   </div>
 </header>
 
 <style>
-  header {
-    padding: 22px 40px 18px;
-    border-bottom: 1px solid var(--border);
+  .site-header {
+    border-bottom: 1px solid #292c32;
+    background: var(--bg);
+  }
+
+  .top {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding-top: 18px;
+    padding-bottom: 18px;
   }
-  h1 {
-    font-family: 'IBM Plex Mono', monospace;
-    font-size: 18px;
-    font-weight: 600;
-    color: var(--accent);
-    white-space: nowrap;
-  }
-  p { color: var(--muted); font-size: 12px; margin-top: 2px; }
 
-  .header-right { display: flex; align-items: center; gap: 10px; }
+  .brand-wrap {
+    min-width: 0;
+  }
+
+  .brand {
+    font-size: 26px;
+    font-weight: 750;
+    letter-spacing: -1px;
+    color: var(--accent);
+    line-height: 1.1;
+  }
+
+  .brand-dot {
+    color: var(--muted);
+  }
+
+  .brand-sub {
+    display: block;
+    color: var(--muted);
+    font-size: 13px;
+    margin-top: 2px;
+  }
+
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .status-text {
+    color: var(--muted);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .status-text.loaded {
+    color: var(--text);
+  }
 
   .export-btn {
-    font-family: 'IBM Plex Mono', monospace;
-    font-size: 11px;
+    font-size: 14px;
     font-weight: 600;
-    color: var(--accent);
-    background: #f0c04018;
-    border: 1px solid #f0c04050;
-    border-radius: 5px;
-    padding: 4px 11px;
-    cursor: pointer;
+    padding: 9px 14px;
     white-space: nowrap;
-    transition: opacity .15s;
   }
-  .export-btn:hover { opacity: .85; }
 
-  .extra-badge {
-    font-family: 'IBM Plex Mono', monospace;
-    font-size: 11px;
-    color: var(--muted);
-    background: transparent;
-    border: 1px solid var(--border);
-    border-radius: 5px;
-    padding: 4px 10px;
-    white-space: nowrap;
-  }
-  .extra-badge.loaded {
-    color: var(--green);
-    background: #4caf7d18;
-    border-color: #4caf7d40;
+  @media (max-width: 760px) {
+    .top {
+      gap: 10px;
+      padding-top: 14px;
+      padding-bottom: 14px;
+    }
+
+    .brand {
+      font-size: 24px;
+    }
+
+    .brand-sub {
+      font-size: 12px;
+    }
+
+    .header-actions {
+      gap: 10px;
+      width: 100%;
+      justify-content: space-between;
+    }
+
+    .export-btn {
+      font-size: 13px;
+      padding: 8px 12px;
+    }
   }
 </style>

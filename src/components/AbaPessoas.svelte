@@ -15,6 +15,20 @@
   let filterAccount = $state<'all' | 'third' | 'own'>('all')
   let sortKey = $state<'volume' | 'freq' | 'sent' | 'received'>('volume')
 
+  const activeFilterCount = $derived(
+    (search.trim() ? 1 : 0) +
+    (filterRecurrence !== 'all' ? 1 : 0) +
+    (filterAccount !== 'all' ? 1 : 0) +
+    (sortKey !== 'volume' ? 1 : 0)
+  )
+
+  function clearFilters() {
+    search = ''
+    filterRecurrence = 'all'
+    filterAccount = 'all'
+    sortKey = 'volume'
+  }
+
   const analytics = $derived(buildCounterpartyAnalytics(transactions))
 
   function compareBigIntDesc(a: bigint, b: bigint): number {
@@ -73,257 +87,432 @@
     const [y, m, d] = iso.split('-')
     return d && m && y ? `${d}/${m}/${y}` : iso
   }
+
+  function fmtNet(net: bigint): string {
+    const abs = net >= 0n ? net : -net
+    const sign = net < 0n ? '−' : net > 0n ? '+' : ''
+    return `${sign}${formatMoney(abs, 'BRL')}`
+  }
 </script>
+
+{#snippet controlsContent(prefix: string)}
+  <div class="tools">
+    <input
+      id="{prefix}-p-search"
+      class="search-input"
+      type="text"
+      placeholder="Buscar contraparte"
+      aria-label="Buscar contraparte"
+      bind:value={search}
+    />
+
+    <select
+      id="{prefix}-p-freq"
+      aria-label="Frequência"
+      bind:value={filterRecurrence}
+    >
+      <option value="all">Todas as frequências</option>
+      <option value="recurring">Repetidas (2+)</option>
+    </select>
+
+    <select
+      id="{prefix}-p-conta"
+      aria-label="Titularidade"
+      bind:value={filterAccount}
+    >
+      <option value="all">Todas as titularidades</option>
+      <option value="third">Terceiros</option>
+      <option value="own">Própria conta</option>
+    </select>
+
+    <select
+      id="{prefix}-p-sort"
+      aria-label="Ordenação"
+      bind:value={sortKey}
+    >
+      <option value="volume">Maior volume</option>
+      <option value="freq">Mais frequentes</option>
+      <option value="sent">Mais enviados</option>
+      <option value="received">Mais recebidos</option>
+    </select>
+
+    {#if activeFilterCount > 0}
+      <button type="button" class="clear-btn" onclick={clearFilters}>
+        Limpar
+      </button>
+    {/if}
+  </div>
+{/snippet}
 
 {#if transactions.length === 0}
   <div class="empty-state">
-    <div class="empty-icon">👤</div>
-    <div class="empty-title">Nenhum extrato carregado</div>
-    <div class="empty-sub">
-      Carregue seus extratos para ver o ranking<br>
-      de pessoas e entidades com quem voce transacionou.
-    </div>
+    <svg class="empty-svg" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M3 7h7l2 2h9v11H3zM12 16v-5m-3 3 3-3 3 3"/>
+    </svg>
+    <h1 class="empty-title">Nenhum extrato carregado</h1>
+    <p class="empty-sub">Importe extratos do Inter ou Nubank para ver o ranking de pessoas e empresas com quem você transacionou.</p>
     <button type="button" class="empty-btn" onclick={ongoUpload}>
       Adicionar extratos
     </button>
   </div>
 {:else}
-  <div class="pessoas-controls">
-    <div class="cg">
-      <label class="cl" for="p-freq">Frequencia</label>
-      <select id="p-freq" bind:value={filterRecurrence}>
-        <option value="all">Todas</option>
-        <option value="recurring">Recorrentes (2+)</option>
-      </select>
+  <section aria-label="Pessoas e empresas">
+    <div class="page-head">
+      <h1 class="page-title">Pessoas e empresas</h1>
+      <p class="page-sub">
+        {analytics.counterparties.length.toLocaleString('pt-BR')} {analytics.counterparties.length === 1 ? 'contraparte' : 'contrapartes'} ·
+        {analytics.recurringCount.toLocaleString('pt-BR')} com mais de um lançamento
+      </p>
     </div>
 
-    <div class="cg">
-      <label class="cl" for="p-conta">Titularidade</label>
-      <select id="p-conta" bind:value={filterAccount}>
-        <option value="all">Todas</option>
-        <option value="third">Terceiros</option>
-        <option value="own">Propria conta</option>
-      </select>
+    <!-- Filtros Desktop -->
+    <div class="panel desktop-only filters-panel">
+      {@render controlsContent('desk')}
     </div>
 
-    <div class="cg">
-      <label class="cl" for="p-search">Buscar</label>
-      <input
-        id="p-search"
-        type="text"
-        placeholder="Nome da contraparte..."
-        bind:value={search}
-        style="min-width:200px"
-      />
-    </div>
-
-    <div class="sort-group">
-      <span class="cl">Ordenar por</span>
-      <div class="sort-btns">
-        <button type="button" class="sb" class:active={sortKey === 'volume'} onclick={() => (sortKey = 'volume')}>Maior volume</button>
-        <button type="button" class="sb" class:active={sortKey === 'freq'} onclick={() => (sortKey = 'freq')}>Mais frequentes</button>
-        <button type="button" class="sb" class:active={sortKey === 'sent'} onclick={() => (sortKey = 'sent')}>Mais enviados</button>
-        <button type="button" class="sb" class:active={sortKey === 'received'} onclick={() => (sortKey = 'received')}>Mais recebidos</button>
-      </div>
-    </div>
-  </div>
-
-  <div class="count-info">
-    <span>
-      {filtered.length.toLocaleString('pt-BR')} contraparte(s) · {analytics.recurringCount.toLocaleString('pt-BR')} recorrente(s)
-    </span>
-    <span class="totals">
-      <span style="color:var(--green)">+{formatMoney(filteredTotals.received, 'BRL')}</span>
-      <span style="color:var(--red)">-{formatMoney(filteredTotals.sent, 'BRL')}</span>
-    </span>
-  </div>
-
-  {#if filtered.length === 0}
-    <div class="empty-state">
-      <div class="empty-title">Nenhuma contraparte encontrada</div>
-      <div class="empty-sub">Ajuste os filtros para exibir as contrapartes registradas.</div>
-    </div>
-  {:else}
-    {#each filtered as cp, index (cp.key)}
-      <div class="pessoa-card">
-        <div class="pessoa-header">
-          <span class="rank">#{index + 1}</span>
-          <span class="pessoa-nome">{cp.displayName}</span>
-          {#if cp.transactionCount >= 2}
-            <span class="badge b-rec">{cp.transactionCount}x</span>
+    <!-- Filtros Celular (recolhíveis) -->
+    <details class="panel mobile-only mobile-filters">
+      <summary class="mobile-filters-summary">
+        <span>
+          Filtros e ordenação
+          {#if activeFilterCount > 0}
+            <span class="badge b-own" style="margin-left:6px">{activeFilterCount}</span>
           {/if}
-          {#if cp.ownTransfer}
-            <span class="badge-own-sm">própria</span>
-          {/if}
-          {#each cp.banks as banco (banco)}
-            {#if banco === 'Nubank'}
-              <span class="badge b-nu">Nubank</span>
-            {:else if banco === 'Inter'}
-              <span class="badge b-inter">Inter</span>
-            {:else}
-              <span class="badge">{banco}</span>
-            {/if}
-          {/each}
-        </div>
-
-        <div class="pessoa-stats">
-          <div class="ps">
-            <span class="ps-label">Frequencia</span>
-            <span class="ps-val">{cp.transactionCount} ({cp.incomingCount}E / {cp.outgoingCount}S)</span>
-          </div>
-          <div class="ps">
-            <span class="ps-label">Enviado</span>
-            <span class="ps-val val-red">-{formatMoney(cp.sentUnits, 'BRL')}</span>
-          </div>
-          <div class="ps">
-            <span class="ps-label">Recebido</span>
-            <span class="ps-val val-green">+{formatMoney(cp.receivedUnits, 'BRL')}</span>
-          </div>
-          <div class="ps">
-            <span class="ps-label">Saldo liquido</span>
-            <span class="ps-val {cp.netUnits >= 0n ? 'val-green' : 'val-red'}">
-              {cp.netUnits >= 0n ? '+' : '-'}{formatMoney(cp.netUnits >= 0n ? cp.netUnits : -cp.netUnits, 'BRL')}
-            </span>
-          </div>
-          <div class="ps">
-            <span class="ps-label">Periodo</span>
-            <span class="ps-val val-muted">
-              {cp.firstDate === cp.lastDate ? fmtDate(cp.firstDate) : `${fmtDate(cp.firstDate)} – ${fmtDate(cp.lastDate)}`}
-            </span>
-          </div>
-        </div>
-
-        <div class="pessoa-bar">
-          <div class="pessoa-bar-fill" style="width:{barWidthPct(cp, maxFilteredVolume)}%"></div>
-        </div>
+        </span>
+        <span class="chevron" aria-hidden="true">⌄</span>
+      </summary>
+      <div class="mobile-filters-body">
+        {@render controlsContent('mob')}
       </div>
-    {/each}
-  {/if}
+    </details>
+
+    <div class="totals-bar">
+      <span class="totals-count">
+        Exibindo {filtered.length.toLocaleString('pt-BR')} {filtered.length === 1 ? 'contraparte' : 'contrapartes'}
+      </span>
+      <span class="totals-values">
+        <span class="mono val-green">+{formatMoney(filteredTotals.received, 'BRL')}</span>
+        <span class="mono val-red">−{formatMoney(filteredTotals.sent, 'BRL')}</span>
+      </span>
+    </div>
+
+    {#if filtered.length === 0}
+      <div class="empty-state">
+        <h2 class="empty-title">Nenhuma contraparte encontrada</h2>
+        <p class="empty-sub">Ajuste ou limpe os filtros para exibir as contrapartes registradas.</p>
+        <button type="button" class="clear-btn" onclick={clearFilters}>Limpar filtros</button>
+      </div>
+    {:else}
+      <div class="people-list">
+        {#each filtered as cp, index (cp.key)}
+          <div class="panel person-card">
+            <div class="person-grid">
+              <div class="person-info">
+                <div class="person-title-row">
+                  <span class="mono rank-num">#{index + 1}</span>
+                  <strong class="person-name">{cp.displayName}</strong>
+                </div>
+                <div class="person-meta">
+                  <small>
+                    {cp.transactionCount} {cp.transactionCount === 1 ? 'lançamento' : 'lançamentos'}
+                    ({cp.incomingCount}E / {cp.outgoingCount}S)
+                    · {cp.firstDate === cp.lastDate ? fmtDate(cp.firstDate) : `${fmtDate(cp.firstDate)} – ${fmtDate(cp.lastDate)}`}
+                  </small>
+                </div>
+                <div class="person-badges">
+                  {#if cp.transactionCount >= 2}
+                    <span class="badge b-rec">{cp.transactionCount}x</span>
+                  {/if}
+                  {#if cp.ownTransfer}
+                    <span class="badge b-own">própria</span>
+                  {/if}
+                  {#each cp.banks as banco (banco)}
+                    {#if banco === 'Nubank'}
+                      <span class="badge b-nu">Nubank</span>
+                    {:else if banco === 'Inter'}
+                      <span class="badge b-inter">Inter</span>
+                    {:else}
+                      <span class="badge">{banco}</span>
+                    {/if}
+                  {/each}
+                </div>
+              </div>
+
+              <div class="person-metric">
+                <small class="metric-label">Enviado</small>
+                <div class="money metric-val val-red">{formatMoney(cp.sentUnits, 'BRL')}</div>
+              </div>
+
+              <div class="person-metric">
+                <small class="metric-label">Recebido</small>
+                <div class="money metric-val val-green">{formatMoney(cp.receivedUnits, 'BRL')}</div>
+              </div>
+
+              <div class="person-metric">
+                <small class="metric-label">Resultado líquido</small>
+                <div
+                  class="money metric-val"
+                  class:val-green={cp.netUnits > 0n}
+                  class:val-red={cp.netUnits < 0n}
+                >
+                  {fmtNet(cp.netUnits)}
+                </div>
+              </div>
+            </div>
+
+            <div class="person-bar">
+              <div class="person-bar-fill" style="width:{barWidthPct(cp, maxFilteredVolume)}%"></div>
+            </div>
+          </div>
+        {/each}
+      </div>
+    {/if}
+  </section>
 {/if}
 
 <style>
-  .pessoas-controls {
+  .filters-panel {
+    margin-bottom: 14px;
+  }
+
+  .tools {
     display: flex;
+    align-items: center;
     gap: 10px;
     flex-wrap: wrap;
-    align-items: flex-end;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 13px 17px;
-    margin-bottom: 16px;
   }
-  .cg { display: flex; flex-direction: column; gap: 4px; }
-  .cl {
-    font-size: 10px;
-    font-family: 'IBM Plex Mono', monospace;
-    color: var(--muted);
-    text-transform: uppercase;
-    letter-spacing: .6px;
-  }
-  select,
-  input[type='text'] {
-    background: var(--bg);
-    border: 1px solid var(--border);
-    color: var(--text);
-    padding: 7px 10px;
-    border-radius: 6px;
-    font-family: 'IBM Plex Mono', monospace;
-    font-size: 12px;
-    outline: none;
-    transition: border .15s;
-  }
-  select:focus, input:focus { border-color: var(--accent); }
 
-  .sort-group { display: flex; flex-direction: column; gap: 4px; margin-left: auto; }
-  .sort-btns  { display: flex; gap: 5px; flex-wrap: wrap; }
-  .sb {
+  .tools input,
+  .tools select {
     background: var(--bg);
-    border: 1px solid var(--border);
-    padding: 7px 12px;
-    border-radius: 6px;
-    cursor: pointer;
-    font-family: 'IBM Plex Mono', monospace;
-    font-size: 11px;
-    font-weight: 600;
+    font-size: 14px;
+  }
+
+  .search-input {
+    flex: 1 1 200px;
+    min-width: 140px;
+  }
+
+  .clear-btn {
+    background: transparent;
     color: var(--muted);
-    transition: all .15s;
+    font-size: 13px;
+    padding: 9px 14px;
     white-space: nowrap;
   }
-  .sb.active { background: var(--accent); color: #000; border-color: var(--accent); }
-  .sb:hover:not(.active) { color: var(--text); border-color: var(--muted); }
 
-  .count-info {
+  .clear-btn:hover {
+    color: var(--text);
+  }
+
+  .totals-bar {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    margin-bottom: 10px;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+    font-size: 13px;
   }
-  .count-info span {
-    font-family: 'IBM Plex Mono', monospace;
-    font-size: 11px;
+
+  .totals-count {
     color: var(--muted);
   }
-  .totals { display: flex; gap: 18px; }
 
-  .pessoa-card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 13px 16px;
-    margin-bottom: 7px;
-    transition: border .15s;
-  }
-  .pessoa-card:hover { border-color: var(--accent); }
-  .pessoa-header { display: flex; align-items: center; gap: 10px; margin-bottom: 7px; flex-wrap: wrap; }
-  .pessoa-nome {
+  .totals-values {
+    display: flex;
+    gap: 14px;
+    flex-wrap: wrap;
     font-weight: 600;
-    font-size: 13.5px;
-    flex: 1;
-    min-width: 140px;
+  }
+
+  .people-list {
+    display: grid;
+    gap: 10px;
+  }
+
+  .person-card {
+    transition: border-color .15s;
+  }
+
+  .person-card:hover {
+    border-color: var(--border-hero);
+  }
+
+  .person-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.4fr) repeat(3, minmax(0, 1fr));
+    gap: 14px;
+    align-items: center;
+  }
+
+  .person-info {
+    min-width: 0;
+  }
+
+  .person-title-row {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .rank-num {
+    font-size: 12px;
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+
+  .person-name {
+    font-size: 15px;
+    font-weight: 650;
+    overflow-wrap: anywhere;
+    line-height: 1.3;
+  }
+
+  .person-meta {
+    color: var(--muted);
+    font-size: 12.5px;
+    margin-top: 3px;
+  }
+
+  .person-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 7px;
+  }
+
+  .person-metric {
+    min-width: 0;
+  }
+
+  .metric-label {
+    display: block;
+    color: var(--muted);
+    font-size: 12px;
+    margin-bottom: 2px;
+  }
+
+  .metric-val {
+    font-size: 15px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  .val-green {
+    color: var(--green);
+  }
+
+  .val-red {
+    color: var(--red);
+  }
+
+  .person-bar {
+    height: 4px;
+    border-radius: 4px;
+    margin-top: 12px;
+    background: var(--border);
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
-  .rank { font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: var(--muted); min-width: 30px; }
 
-  .badge {
-    display: inline-block;
-    padding: 2px 7px;
+  .person-bar-fill {
+    height: 100%;
     border-radius: 4px;
-    font-size: 10px;
-    font-family: 'IBM Plex Mono', monospace;
-    font-weight: 600;
-    white-space: nowrap;
-  }
-  .b-nu    { background: #8c56e618; color: #b892ff; border: 1px solid #8c56e640; }
-  .b-inter { background: #ff6b2218; color: #ff9966; border: 1px solid #ff6b2240; }
-  .b-rec   { background: #5b9cf618; color: var(--blue); border: 1px solid #5b9cf640; }
-  .badge-own-sm {
-    display: inline-block;
-    padding: 1px 7px;
-    border-radius: 4px;
-    font-size: 10px;
-    font-family: 'IBM Plex Mono', monospace;
-    background: #f0c04018;
-    color: var(--accent);
-    border: 1px solid #f0c04050;
+    background: var(--accent);
   }
 
-  .pessoa-stats { display: flex; gap: 18px; flex-wrap: wrap; }
-  .ps { display: flex; flex-direction: column; }
-  .ps-label {
-    font-size: 10px;
-    color: var(--muted);
-    font-family: 'IBM Plex Mono', monospace;
-    text-transform: uppercase;
-    letter-spacing: .5px;
+  .mobile-only {
+    display: none;
   }
-  .ps-val { font-family: 'IBM Plex Mono', monospace; font-size: 13px; font-weight: 600; }
-  .val-green { color: var(--green); }
-  .val-red   { color: var(--red); }
-  .val-muted { color: var(--muted); font-weight: 400; font-size: 12px; }
 
-  .pessoa-bar { height: 3px; border-radius: 2px; margin-top: 9px; background: var(--border); }
-  .pessoa-bar-fill { height: 3px; border-radius: 2px; background: var(--accent); }
+  @media (max-width: 880px) {
+    .person-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .person-info {
+      grid-column: 1 / -1;
+    }
+  }
+
+  @media (max-width: 760px) {
+    .desktop-only {
+      display: none;
+    }
+
+    .mobile-only {
+      display: block;
+    }
+
+    .mobile-filters {
+      margin-bottom: 12px;
+      padding: 0 14px;
+    }
+
+    .mobile-filters-summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-height: 48px;
+      padding: 12px 0;
+      cursor: pointer;
+      list-style: none;
+      font-weight: 600;
+      font-size: 14px;
+    }
+
+    .mobile-filters-summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .mobile-filters[open] .chevron {
+      transform: rotate(180deg);
+    }
+
+    .chevron {
+      color: var(--muted);
+      transition: transform .15s;
+    }
+
+    .mobile-filters-body {
+      padding: 4px 0 14px;
+      border-top: 1px solid var(--border);
+    }
+
+    .tools {
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .tools > * {
+      flex: 1 1 100%;
+      width: 100%;
+      max-width: 100%;
+    }
+
+    .person-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .person-info {
+      grid-column: 1 / -1;
+    }
+
+    .person-metric:last-child {
+      grid-column: 1 / -1;
+    }
+
+    .metric-val {
+      font-size: 14px;
+    }
+  }
+
+  @media (max-width: 359px) {
+    .person-grid {
+      grid-template-columns: 1fr;
+    }
+  }
 </style>
