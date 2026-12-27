@@ -1,6 +1,6 @@
 {
   "name": "lastros",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "App local-first para importar, normalizar e analisar extratos bancários em CSV no navegador.",
   "scripts": {
     "dev": "vite",
