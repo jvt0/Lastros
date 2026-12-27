@@ -1,10 +1,36 @@
+# Dependências e saída de build
 node_modules/
 dist/
 dist-ssr/
-*.local
+coverage/
 *.tsbuildinfo
+
+# Variáveis de ambiente e segredos locais
 .env
 .env.*
 !.env.example
-coverage/
+*.local
+
+# Artefatos temporários, logs e sistema operacional
 .DS_Store
+Thumbs.db
+*.log
+npm-debug.log*
+pnpm-debug.log*
+*.tmp
+*.temp
+*.swp
+*~
+
+# Protótipos locais, arquivos temporários e referências visuais avulsas
+lastros-referencia.html
+lastros-readme-refinado.zip
+README(1).md
+*.zip
+
+# Extratos bancários pessoais e arquivos financeiros locais
+# (caso futuras fixtures sintéticas de teste em CSV sejam adicionadas em src/, use exceção explícita !src/**/*.fixture.csv)
+*.csv
+*.ofx
+*.qif
+!src/**/*.fixture.csv

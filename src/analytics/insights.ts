@@ -246,7 +246,7 @@ export function buildInsightsAnalytics(transactions: Transaction[]): InsightsAna
     const recurringCount = recurringExpenses.reduce((acc, item) => acc + item.count, 0);
     observations.push({
       id: 'recurring-outflows',
-      title: 'Saídas recorrentes identificadas',
+      title: 'Saídas repetidas identificadas',
       description: `${recurringExpenses.length} padrão(ões) com 2 ou mais saídas somam ${formatMoney(recurringTotal, 'BRL')} em ${recurringCount} lançamentos no período.`,
     });
   }
@@ -277,7 +277,7 @@ export function buildInsightsAnalytics(transactions: Transaction[]): InsightsAna
     observations.push({
       id: 'possible-duplicates',
       title: 'Possíveis duplicatas preservadas',
-      description: `${possibleDuplicateCount} lançamento(s) sem identificador bancário compartilham mesma data, valor, direção e descrição normalizada.`,
+      description: `${possibleDuplicateCount} lançamento(s) da mesma fonte coincidem em data, valor e direção com grupo sem identificador bancário.`,
     });
   }
 
@@ -285,7 +285,7 @@ export function buildInsightsAnalytics(transactions: Transaction[]): InsightsAna
   if (cpStats.recurringCount > 0 && observations.length === 0) {
     observations.push({
       id: 'recurring-counterparties',
-      title: 'Contrapartes recorrentes',
+      title: 'Contrapartes repetidas',
       description: `${cpStats.recurringCount} contraparte(s) possuem dois ou mais lançamentos registrados.`,
     });
   }

@@ -1,5 +1,5 @@
 {
-  "name": "organizador-de-financas",
+  "name": "lastros",
   "version": "1.0.0",
   "description": "App local-first para importar, normalizar e analisar extratos bancários em CSV no navegador.",
   "scripts": {

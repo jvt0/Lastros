@@ -1,77 +1,52 @@
-# Organizador de Finanças
+<div align="center">
+  <img src="./public/favicon.svg" alt="Lastros" width="64" height="64" />
+  <h1>Lastros</h1>
+  <p>Análise de extratos bancários em CSV, diretamente no navegador.<br />Sem cadastro. Sem integração bancária. Processamento local.</p>
+  <p><strong><a href="https://lastros.netlify.app/">Acessar aplicação &nearr;</a></strong></p>
+</div>
 
-Aplicação local-first de gerenciamento de finanças pessoais voltada à importação, normalização, consolidação e análise de extratos bancários em CSV.
-
-Funciona diretamente no navegador, sem necessidade de conta, servidor externo ou armazenamento em nuvem.
+<p align="center">
+  <img src="docs/screenshots/desktop-transacoes.webp" alt="Lastros — Interface desktop" width="100%">
+</p>
 
 ## Funcionalidades
 
-- **Importação de extratos CSV** via upload/drag-and-drop, com detecção automática de formato e tratamento de encoding.
-- **Consolidação multi-banco** reunindo transações de diferentes instituições em uma base única.
-- **Deduplicação determinística** por *fingerprint* para evitar lançamentos repetidos ao reimportar extratos.
-- **Normalização de dados** (datas, valores monetários, descrições e contrapartes).
-- **Persistência local no navegador** usando IndexedDB via Dexie.
-- **Interface de análise** com cards de resumo, tabela de transações (filtros, ordenação e paginação), agrupamento de contrapartes recorrentes e insights.
-- **Exportação de dados** diretamente pelo navegador.
+- **Importação de extratos CSV**: leitura de arquivos de conta corrente do **Banco Inter** e do **Nubank** com detecção automática de layout.
+- **Visão consolidada**: consolidação de entradas, saídas, saldo líquido e volume movimentado, com filtros, busca e ordenação.
+- **Contrapartes e padrões**: ranking de pessoas e empresas, fluxo mensal, saídas repetidas (2 ou mais lançamentos) e observações automáticas com isolamento de transferências entre contas próprias.
+- **Tratamento de duplicatas**: arquivos ou lançamentos com duplicidade confirmada são ignorados na reimportação; lançamentos da mesma fonte que coincidem em data, valor e direção quando não há identificador bancário único no grupo são preservados e sinalizados como *possíveis duplicatas*.
+- **Exportação CSV**: exportação das transações para análise externa.
+- **Interface responsiva**: interface adaptada para desktop e dispositivos móveis.
 
-## Bancos suportados
+<details>
+  <summary>Visualizar interface mobile</summary>
+  <br>
+  <p align="center">
+    <img src="docs/screenshots/mobile-transacoes.webp" alt="Lastros — Transações no celular" width="32%">
+    &nbsp;&nbsp;
+    <img src="docs/screenshots/mobile-padroes.webp" alt="Lastros — Padrões financeiros no celular" width="32%">
+  </p>
+</details>
 
-| Instituição   | Formato      |
-| ------------- | ------------ |
-| Banco Inter   | CSV          |
-| Nubank        | CSV          |
-| Outros bancos | CSV genérico |
+## Privacidade e limitações
 
-## Privacidade
+- **Armazenamento local por origem**: os extratos são processados no cliente e gravados no **IndexedDB** do navegador, sem backend próprio nem sincronização em nuvem. Os dados ficam restritos à origem e ao perfil do navegador, podendo ser perdidos ao limpar os dados do site ou usar navegação privada.
+- **Sem backup restaurável**: a exportação CSV destina-se a consulta e uso externo e não reconstrói a base interna da aplicação. Preserve os CSVs originais emitidos pelos bancos.
+- **Escopo atual**: suporta apenas extratos CSV de conta corrente do Inter e do Nubank em Reais (`BRL`). A indicação de saídas repetidas reflete frequência no período (não comprova assinatura ou periodicidade), e a identificação de transferências próprias baseia-se nos padrões textuais das descrições bancárias.
 
-Todos os extratos são processados e armazenados localmente no dispositivo do usuário. A aplicação não envia dados para servidores externos, não utiliza nuvem e não possui rastreamento.
+## Stack tecnológica
 
-## Tecnologias
+Svelte 5 · TypeScript · Vite · IndexedDB (Dexie) · PapaParse · Vitest
 
-- **Svelte 5** — interface reativa com Runes
-- **TypeScript** — tipagem estática e arquitetura de domínio
-- **Vite** — build e ambiente de desenvolvimento
-- **Tailwind CSS v4** — estilização
-- **IndexedDB + Dexie** — persistência local
-- **PapaParse** — parsing de CSV
-- **Vitest + fake-indexeddb** — testes automatizados (unitários, integração e carga)
+## Execução local
 
-## Executando localmente
-
-Instale as dependências:
+Pré-requisitos: **Node.js 22.12+** (ou versão LTS compatível) e **pnpm 10+**.
 
 ```bash
 pnpm install
-```
-
-Inicie o servidor de desenvolvimento:
-
-```bash
 pnpm dev
 ```
 
-Execute a suíte de testes:
+## Licença
 
-```bash
-pnpm test
-```
-
-Gere o build de produção:
-
-```bash
-pnpm build
-```
-
-## Arquitetura
-
-- `src/importers/` — detecção de banco e parsers de CSV (Inter, Nubank e genérico)
-- `src/normalization/` — padronização de datas, valores, descrições e contrapartes
-- `src/domain/` — tipos, constantes e geração de fingerprint
-- `src/pipeline/` — orquestração atômica de importação e deduplicação
-- `src/db/` — schema e persistência local com Dexie
-- `src/analytics/` — resumos financeiros, contrapartes recorrentes e insights
-- `src/components/` e `src/stores/` — interface e estado reativo em Svelte 5
-
-## Status do projeto
-
-MVP funcional concluído com arquitetura local-first e cobertura de testes automatizados na camada de domínio, parsers, normalização e pipeline de importação.
+Distribuído sob a licença **ISC** ([`LICENSE`](./LICENSE)).
