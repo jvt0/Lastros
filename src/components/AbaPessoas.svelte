@@ -385,7 +385,7 @@
     display: block;
     font-size: 15px;
     font-weight: 700;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 
   .val-green {

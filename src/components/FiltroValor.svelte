@@ -1,7 +1,7 @@
 <script lang="ts">
   import PopoverFiltro from './PopoverFiltro.svelte'
   import {
-    formatTransactionCents, resolveTransactionValueFilter,
+    formatTransactionCents, parseTransactionAmount, resolveTransactionValueFilter,
     type TransactionValueFilter, type TransactionValueMode,
   } from '../analytics/transactionFilters'
   import CampoMonetario from './CampoMonetario.svelte'
@@ -19,7 +19,9 @@
   let amount = $state('')
   let upper = $state('')
   const pending = $derived(resolveTransactionValueFilter(mode, amount, upper))
-  const inverted = $derived(mode === 'range' && amount !== '' && upper !== '' && pending === undefined)
+  const lowerCents = $derived(parseTransactionAmount(amount))
+  const upperCents = $derived(parseTransactionAmount(upper))
+  const inverted = $derived(mode === 'range' && lowerCents !== null && upperCents !== null && lowerCents > upperCents)
   const summary = $derived.by(() => {
     if (!value) return 'Valor (R$)'
     const amount = formatTransactionCents(value.cents)

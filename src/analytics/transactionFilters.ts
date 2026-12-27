@@ -103,6 +103,18 @@ export function formatAmountEdit(raw: string, start: number, end: number = start
   return { value, start: caret(start), end: caret(end) }
 }
 
+export function editTransactionAmount(
+  raw: string, start: number, end: number, previous: string, inserted?: string,
+) {
+  const preserveSeparators = inserted?.includes('.') ||
+    (previous.includes('.') && parseTransactionAmount(previous) === null)
+  // Pontos digitados não podem ser removidos como se tivessem sido inseridos pelo formatador.
+  if (preserveSeparators && raw !== '' && parseTransactionAmount(raw) === null) {
+    return { value: raw, start, end }
+  }
+  return formatAmountEdit(raw, start, end) ?? { value: raw, start, end }
+}
+
 export function amountPasteText(text: string): string | null {
   const amount = text.trim().replace(/^R\$\s*/, '')
   return brazilianAmount.test(amount) && parseAmount(amount) !== null

@@ -85,6 +85,33 @@ describe('detectPossibleRecurringCharges', () => {
     expect(detectPossibleRecurringCharges(transactions).charges).toEqual([]);
   });
 
+  it('preserva a série mensal da auditoria diante de um lançamento inelegível', () => {
+    const monthly = ['2026-01-10', '2026-02-10', '2026-03-10'].map(date => makeTx(date, 10_000));
+    const extra = makeTx('2026-02-17', 11_000);
+    for (const rows of [[...monthly, extra], [extra, ...monthly].reverse()]) {
+      expect(detectPossibleRecurringCharges(rows).charges).toMatchObject([
+        { monthlyUnits: 10_000n, occurrenceCount: 3, lastDate: '2026-03-10' },
+      ]);
+    }
+  });
+
+  it.each([
+    ['no limite de 5% e cinco dias', '2026-02-15', 10_500, false],
+    ['um centavo acima da faixa', '2026-02-15', 10_501, true],
+    ['um dia acima da faixa', '2026-02-16', 10_500, true],
+    ['no limite inferior de 5%', '2026-02-15', 9_500, false],
+    ['um centavo abaixo da faixa', '2026-02-15', 9_499, true],
+  ] as const)('trata a segunda ocorrência %s', (_label, date, units, eligibleSeries) => {
+    // Janeiro e março fixam o dia habitual em 10, na interseção das duas tolerâncias.
+    const monthly = ['2026-01-05', '2026-02-10', '2026-03-15'].map(date => makeTx(date, 10_000));
+    const result = detectPossibleRecurringCharges([...monthly, makeTx(date, units)]);
+    if (eligibleSeries) {
+      expect(result.charges).toMatchObject([{ occurrenceCount: 3, monthlyUnits: 10_000n }]);
+    } else {
+      expect(result.charges).toEqual([]);
+    }
+  });
+
   it('separa cobranças da mesma contraparte por valor ou descrição e soma as medianas', () => {
     const transactions = monthlyDates.flatMap((date) => [
       makeTx(date, 1_000),

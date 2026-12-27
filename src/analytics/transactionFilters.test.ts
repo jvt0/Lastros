@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  amountPasteText, countActiveTransactionFilters, defaultTransactionFilters, filterAndSortTransactions, formatAmountEdit,
+  amountPasteText, countActiveTransactionFilters, defaultTransactionFilters, editTransactionAmount, filterAndSortTransactions, formatAmountEdit,
   matchesTransactionValue, normalizeTransactionAmount, parseTransactionAmount, resolveTransactionValueFilter,
   type TransactionFilters,
 } from './transactionFilters'
@@ -55,6 +55,35 @@ describe('valor em reais', () => {
     expect(parseTransactionAmount('90.071.992.547.409,92')).toBeNull()
   })
 
+  it.each([
+    ['12.34', '12.34', null],
+    ['12,34', '12,34', 1234],
+    ['1.234,56', '1.234,56', 123456],
+    ['1234,56', '1.234,56', 123456],
+    ['10', '10', 1000],
+  ])('trata a digitação de %j sem silenciosamente apagar os pontos digitados', (keys, expected, cents) => {
+    let current = ''
+    let cursor = 0
+    for (const key of keys) {
+      const raw = current.slice(0, cursor) + key + current.slice(cursor)
+      const edit = editTransactionAmount(raw, cursor + 1, cursor + 1, current, key)
+      current = edit.value
+      cursor = edit.start
+    }
+    expect(current).toBe(expected)
+    expect(parseTransactionAmount(current)).toBe(cents)
+    if (cents === null) expect(resolveTransactionValueFilter('minimum', current, '')).toBeUndefined()
+  })
+
+  it('preserva a edição de valores previamente formatados e permite corrigir um ponto inválido', () => {
+    expect(editTransactionAmount('1.934,56', 3, 3, '1.234,56', '9'))
+      .toEqual({ value: '1.934,56', start: 3, end: 3 })
+    expect(editTransactionAmount('12,34', 3, 3, '12.34', ','))
+      .toEqual({ value: '12,34', start: 3, end: 3 })
+    expect(editTransactionAmount('1.234,.6', 7, 7, '1.234,56', '.').value).toBe('1.234,.6')
+    expect(parseTransactionAmount('1.234,.6')).toBeNull()
+  })
+
   it('mantém a posição lógica do cursor e da seleção ao reagrupar milhares', () => {
     expect(formatAmountEdit('12.9456,78', 4, 7)).toEqual({ value: '129.456,78', start: 3, end: 7 })
     expect(formatAmountEdit('1234', 2)).toEqual({ value: '1.234', start: 3, end: 3 })
@@ -63,6 +92,8 @@ describe('valor em reais', () => {
   it.each([
     [' R$ 1.234,56 ', '1234,56'],
     ['12,3', '12,3'],
+    ['12,34', '12,34'],
+    ['1.234,56', '1234,56'],
     ['1.234', '1234'],
     ['12.34', null],
     ['123,456', null],
