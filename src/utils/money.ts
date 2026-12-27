@@ -9,8 +9,7 @@
  *   Em 10.000 transações, o drift acumulado pode divergir vários reais.
  *
  * Fluxo correto:
- *   CSV "10,50" → parseFloat → 10.5 → Math.round(10.5 * 100) = 1050 (armazena)
- *   Display: 1050 / 100 = 10.5 → Intl.NumberFormat → "R$ 10,50" (exibe)
+ *   CSV "10,50" → 1050 centavos → Intl.NumberFormat → "R$ 10,50"
  */
 
 export type Money = {
@@ -33,13 +32,32 @@ export function toDecimal(amountInUnits: number, precision = 2): number {
  * Exemplo: formatMoney(1050, 'BRL') → "R$ 10,50"
  *          formatMoney(1050, 'USD') → "$10.50"
  */
-export function formatMoney(amountInUnits: number, currency: string, precision = 2): string {
-  return new Intl.NumberFormat('pt-BR', {
+export function formatMoney(amountInUnits: number | bigint, currency: string, precision = 2): string {
+  const units = BigInt(amountInUnits);
+  const scale = 10n ** BigInt(precision);
+  const whole = units / scale;
+  const remainder = units % scale;
+  const fraction = String(remainder < 0n ? -remainder : remainder).padStart(precision, '0');
+  const formatter = new Intl.NumberFormat('pt-BR', {
     style: 'currency',
     currency,
     minimumFractionDigits: precision,
     maximumFractionDigits: precision,
-  }).format(toDecimal(amountInUnits, precision));
+  });
+
+  return formatter.formatToParts(whole === 0n && units < 0n ? -0 : whole)
+    .map(part => part.type === 'fraction' ? fraction : part.value)
+    .join('');
+}
+
+export function summarizeAmounts(amountsInUnits: Iterable<number>) {
+  let incoming = 0n;
+  let outgoing = 0n;
+  for (const amount of amountsInUnits) {
+    if (amount > 0) incoming += BigInt(amount);
+    else outgoing -= BigInt(amount);
+  }
+  return { incoming, outgoing, volume: incoming + outgoing };
 }
 
 /**

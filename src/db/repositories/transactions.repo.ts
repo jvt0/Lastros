@@ -7,8 +7,13 @@ export async function bulkAddTransactions(transactions: Transaction[]): Promise<
 
 export async function getExistingFingerprints(fingerprints: string[]): Promise<string[]> {
   if (fingerprints.length === 0) return [];
-  const found = await db.transactions.where('fingerprint').anyOf(fingerprints).toArray();
+  const found = await findByFingerprints(fingerprints);
   return found.map((t) => t.fingerprint);
+}
+
+export async function findByFingerprints(fingerprints: string[]): Promise<Transaction[]> {
+  if (fingerprints.length === 0) return [];
+  return db.transactions.where('fingerprint').anyOf(fingerprints).toArray();
 }
 
 export async function getTransactionsByFileId(fileId: string): Promise<Transaction[]> {
@@ -24,8 +29,12 @@ export async function findAll(): Promise<Transaction[]> {
 }
 
 export async function clearAll(): Promise<void> {
-  await db.transactions.clear();
-  await db.files.clear();
+  await db.transaction('rw', db.tables, async () => {
+    await db.transactions.clear();
+    await db.files.clear();
+    await db.templates.clear();
+    await db.settings.clear();
+  });
 }
 
 // Objeto para compatibilidade com consumidores que usam transactionsRepo.findAll()

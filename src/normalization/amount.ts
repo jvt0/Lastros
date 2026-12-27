@@ -142,3 +142,33 @@ function normalizeSingleSeparatorNumber(value: string, separator: ',' | '.'): st
 
   return `${integerPart}${fractionalOrGroupedPart}`;
 }
+
+/** Valida a representação decimal e converte diretamente para centavos. */
+export function parseBrlAmount(
+  value: MonetaryInput,
+  decimalSeparator?: ',' | '.',
+): { decimal: string; signedUnits: number } {
+  const text = String(value).trim();
+  const brazilian = /^[+-]?(?:\d+|\d{1,3}(?:\.\d{3})+)(?:,\d{1,2})?$/;
+  const decimalPoint = /^[+-]?\d+(?:\.\d{1,2})?$/;
+  const groupedDecimalPoint = /^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?$/;
+
+  let decimal: string;
+  if (decimalSeparator !== ',' && decimalPoint.test(text)) {
+    decimal = text;
+  } else if (decimalSeparator !== '.' && brazilian.test(text)) {
+    decimal = text.replace(/\./g, '').replace(',', '.');
+  } else if (!decimalSeparator && groupedDecimalPoint.test(text)) {
+    decimal = text.replace(/,/g, '');
+  } else {
+    throw new Error('Valor inválido. Use o formato monetário do extrato, com até duas casas decimais.');
+  }
+
+  const [whole, fraction = ''] = decimal.replace(/^[+-]/, '').split('.');
+  const units = Number(whole + fraction.padEnd(2, '0'));
+  if (!Number.isSafeInteger(units)) {
+    throw new Error('Valor excede o limite de centavos representável.');
+  }
+
+  return { decimal, signedUnits: decimal.startsWith('-') ? -units : units };
+}

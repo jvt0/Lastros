@@ -1,26 +1,21 @@
 <script lang="ts">
+  import { formatMoney } from '../utils/money'
+
   interface Props {
     totalTransacoes: number
-    volume:   number
-    entradas: number
-    saidas:   number
+    volume:   bigint
+    entradas: bigint
+    saidas:   bigint
     arquivos: number
   }
 
   const { totalTransacoes, volume, entradas, saidas, arquivos }: Props = $props()
 
-  function fmt(v: number): string {
-    return 'R$ ' + Math.abs(v).toLocaleString('pt-BR', {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    })
-  }
-
   const cards = $derived([
     { label: 'Total transacoes', value: totalTransacoes.toLocaleString('pt-BR'), colorClass: 'cv-blue'   },
-    { label: 'Volume total',     value: fmt(volume),                             colorClass: 'cv-yellow' },
-    { label: 'Total entradas',   value: fmt(entradas),                           colorClass: 'cv-green'  },
-    { label: 'Total saidas',     value: fmt(saidas),                             colorClass: 'cv-red'    },
+    { label: 'Volume total',     value: formatMoney(volume, 'BRL'),                             colorClass: 'cv-yellow' },
+    { label: 'Total entradas',   value: formatMoney(entradas, 'BRL'),                           colorClass: 'cv-green'  },
+    { label: 'Total saidas',     value: formatMoney(saidas, 'BRL'),                             colorClass: 'cv-red'    },
     { label: 'Arquivos',         value: arquivos.toLocaleString('pt-BR'),        colorClass: 'cv-purple' },
   ])
 </script>

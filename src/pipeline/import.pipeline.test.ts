@@ -1,27 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Transaction } from '../domain/types'
-import { buildTransactionFingerprint } from '../domain/fingerprint'
+import { buildBankFingerprint } from '../domain/fingerprint'
 import { db } from '../db/db'
 import { addFile, getFileById } from '../db/repositories/files.repo'
 import { transactionsRepo } from '../db/repositories/transactions.repo'
 import { runImportPipeline } from './import.pipeline'
 
 function makePersistedTransaction(overrides: Partial<Transaction> = {}): Transaction {
-  // amountInUnits: 10000 = R$100,00 em centavos (amount '-100,00' no CSV → 100.00 float → 10000 units)
-  // sourceRowId deve coincidir com o id do row-1 no arquivo de teste para que
-  // a deduplicação detecte a transação como já existente no banco.
-  const fp = buildTransactionFingerprint({
-    amountInUnits: 10000,
-    dateTs: Date.UTC(2024, 2, 15),
-    direction: 'out',
-    description: 'Pix enviado',
-    sourceRowId: 'row-1',
-  });
+  const fp = buildBankFingerprint('nubank', 'bank-tx-1')
   return {
     id: fp,
     fileId: 'old-file',
-    source: 'inter',
+    source: 'nubank',
+    bankTransactionId: 'bank-tx-1',
     date: '2024-03-15',
     dateTs: Date.UTC(2024, 2, 15),
     amountInUnits: 10000,
@@ -52,7 +44,7 @@ describe('runImportPipeline', () => {
     await addFile({
       id: 'old-file',
       name: 'old.csv',
-      sourceType: 'inter',
+      sourceType: 'nubank',
       hash: 'old-hash',
       uploadedAt: '2024-03-14T00:00:00.000Z',
       rowCount: 1,
@@ -63,21 +55,22 @@ describe('runImportPipeline', () => {
     // Adiciona uma transação que será duplicada no novo arquivo
     await db.transactions.add(makePersistedTransaction())
 
-    // 2. Executa o pipeline com um novo arquivo que contém 1 nova e 2 duplicadas
+    // 2. Executa o pipeline com um novo arquivo que contém uma nova e uma duplicada
     const result = await runImportPipeline({
       file: {
         id: 'file-1',
         name: 'novo.csv',
-        sourceType: 'inter',
+        sourceType: 'nubank',
         hash: 'hash-1',
         uploadedAt: '2024-03-16T00:00:00.000Z',
       },
       transactions: [
         {
-          id: 'row-1', // Mesmos dados da persisted-1 (será ignorada/sobrescrita pelo bulkPut)
+          id: 'row-5',
+          bankTransactionId: 'bank-tx-1',
           date: '2024-03-15',
           amount: '-100,00',
-          description: 'Pix enviado',
+          description: 'Pix com descrição atualizada',
           counterparty: 'João Silva',
         },
         {
@@ -102,13 +95,9 @@ describe('runImportPipeline', () => {
     expect(fileNoBanco?.hash).toBe('hash-1')
 
     const todasTransacoes = await transactionsRepo.findAll()
-    // Tinha 1 no banco + 2 no arquivo (sendo 1 duplicada) = total de 2 transações únicas no final
-    // Nota: O bulkPut usa o ID/Fingerprint. Se os IDs forem diferentes mas os dados iguais, 
-    // a regra de negócio do fingerprint cuidará da unicidade.
-    expect(todasTransacoes.length).toBe(2) 
+    expect(todasTransacoes).toHaveLength(2)
+    expect(todasTransacoes.find(tx => tx.bankTransactionId === 'bank-tx-1')?.fileId).toBe('old-file')
 
-    // 5. Validação da transação nova específica
-    // amountInUnits: 25000 = R$250,00 em centavos ('-250,00' no CSV → 250.00 float → 25000 units)
     const novaTransacao = todasTransacoes.find(t => t.amountInUnits === 25000)
     expect(novaTransacao).toMatchObject({
       fileId: 'file-1',
@@ -183,24 +172,24 @@ describe('runImportPipeline', () => {
     expect(await db.transactions.count()).toBe(0)
   })
 
-  it('Idempotência Cruzada: mesmo conteúdo com hash diferente → duplicatas bloqueadas por fingerprint', async () => {
+  it('Idempotência Cruzada: mesmo lançamento reexportado com identificador bancário estável', async () => {
     const transactions = [
-      { id: 'row-1', date: '2024-03-15', amount: '-100,00', description: 'Pix enviado' },
-      { id: 'row-2', date: '2024-03-20', amount: '250,00', description: 'Salario recebido', direction: 'in' as const },
+      { id: 'row-1', bankTransactionId: 'bank-1', date: '2024-03-15', amount: '-100,00', description: 'Pix enviado' },
+      { id: 'row-2', bankTransactionId: 'bank-2', date: '2024-03-20', amount: '250,00', description: 'Salario recebido', direction: 'in' as const },
     ]
 
     // Primeira importação — tudo novo
     const result1 = await runImportPipeline({
-      file: { id: 'file-v1', name: 'extrato-v1.csv', sourceType: 'inter', hash: 'hash-v1', uploadedAt: new Date().toISOString() },
+      file: { id: 'file-v1', name: 'extrato-v1.csv', sourceType: 'nubank', hash: 'hash-v1', uploadedAt: new Date().toISOString() },
       transactions,
     })
     expect(result1.newCount).toBe(2)
     expect(result1.duplicateCount).toBe(0)
 
-    // Segunda importação: mesmas transações (mesmo id de linha → mesmo fingerprint), hash diferente
+    // O novo extrato muda a posição e o conteúdo descritivo das linhas.
     const result2 = await runImportPipeline({
-      file: { id: 'file-v2', name: 'extrato-v2.csv', sourceType: 'inter', hash: 'hash-v2', uploadedAt: new Date().toISOString() },
-      transactions,
+      file: { id: 'file-v2', name: 'extrato-v2.csv', sourceType: 'nubank', hash: 'hash-v2', uploadedAt: new Date().toISOString() },
+      transactions: transactions.map(tx => ({ ...tx, id: `nova-${tx.id}`, description: tx.description.toUpperCase() })),
     })
     expect(result2.newCount).toBe(0)
     expect(result2.duplicateCount).toBe(2)
@@ -209,6 +198,44 @@ describe('runImportPipeline', () => {
     expect(await db.transactions.count()).toBe(2)
 
     // Ambos os arquivos foram registrados (mesmo quando todas as transações são duplicatas)
+    expect(await db.files.count()).toBe(2)
+  })
+
+  it('reverte o arquivo que reutiliza um identificador bancário com valor divergente', async () => {
+    const file = { id: 'a', name: 'a.csv', sourceType: 'nubank' as const, hash: 'hash-a', uploadedAt: '2024-03-16T00:00:00Z' }
+    const tx = { id: 'row-1', date: '2024-03-15', bankTransactionId: 'bank-1', amount: '-100.00', description: 'Pix' }
+    await runImportPipeline({ file, transactions: [tx] })
+
+    await expect(runImportPipeline({
+      file: { ...file, id: 'b', hash: 'hash-b' },
+      transactions: [
+        { ...tx, bankTransactionId: 'bank-2', sourceLine: 2 },
+        { ...tx, id: 'row-3', amount: '-101.00', sourceLine: 3 },
+      ],
+    })).rejects.toThrow(/Linha 3.*identificador bancário repetido/)
+
+    expect(await db.transactions.count()).toBe(1)
+    expect(await db.files.count()).toBe(1)
+  })
+
+  it('rejeita direção incompatível antes de iniciar a gravação', async () => {
+    await expect(runImportPipeline({
+      file: { id: 'a', name: 'a.csv', sourceType: 'nubank', hash: 'hash-a', uploadedAt: '2024-03-16T00:00:00Z' },
+      transactions: [{ id: 'row-1', sourceLine: 4, date: '2024-03-15', amount: '-0.01', direction: 'in', description: 'Teste' }],
+    })).rejects.toThrow(/Linha 4.*Valor negativo/)
+    expect(await db.files.count()).toBe(0)
+    expect(await db.transactions.count()).toBe(0)
+  })
+
+  it('serializa arquivos distintos concorrentes com o mesmo identificador bancário', async () => {
+    const first = { id: 'a', name: 'a.csv', sourceType: 'nubank' as const, hash: 'hash-a', uploadedAt: '2024-03-16T00:00:00Z' }
+    const transaction = { id: 'row-1', bankTransactionId: 'bank-1', date: '2024-03-15', amount: '-0.01', description: 'Teste' }
+    const results = await Promise.all([
+      runImportPipeline({ file: first, transactions: [transaction] }),
+      runImportPipeline({ file: { ...first, id: 'b', hash: 'hash-b' }, transactions: [{ ...transaction, id: 'row-5' }] }),
+    ])
+    expect(results.map(result => result.newCount).sort()).toEqual([0, 1])
+    expect(await db.transactions.count()).toBe(1)
     expect(await db.files.count()).toBe(2)
   })
 
@@ -261,7 +288,7 @@ describe('runImportPipeline', () => {
           { id: 'row-1', date: '2024-01-01', amount: '0,00', description: 'Valor zero', direction: 'out' },
         ],
       }),
-    ).rejects.toThrow('Transaction amount must be greater than zero')
+    ).rejects.toThrow('O valor da transação deve ser diferente de zero')
 
     // Banco permanece limpo — o erro ocorreu antes de qualquer write Dexie
     expect(await db.files.count()).toBe(0)

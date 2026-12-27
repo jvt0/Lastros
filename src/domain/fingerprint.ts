@@ -1,12 +1,16 @@
-import type { Direction, Transaction } from './types';
+import type { Direction, SourceType, Transaction } from './types';
 
-type FingerprintInput = Pick<Transaction, 'amountInUnits' | 'dateTs' | 'description' | 'direction' | 'sourceRowId'>;
+type FingerprintInput = Pick<
+  Transaction,
+  'amountInUnits' | 'dateTs' | 'description' | 'direction' | 'fileId' | 'sourceRowId'
+>;
 
 type PossibleDuplicateInput = Pick<Transaction, 'amountInUnits' | 'dateTs' | 'direction'>;
 
 export function buildTransactionFingerprint(input: FingerprintInput): string {
-  return hashFingerprintParts([
-    String(normalizeDateToUtcDayTimestamp(input.dateTs)),
+  return 'row:' + JSON.stringify([
+    input.fileId,
+    normalizeDateToUtcDayTimestamp(input.dateTs),
     normalizePositiveAmountUnits(input.amountInUnits),
     input.direction,
     normalizeFingerprintText(input.description),
@@ -14,9 +18,13 @@ export function buildTransactionFingerprint(input: FingerprintInput): string {
   ]);
 }
 
+export function buildBankFingerprint(source: SourceType, bankTransactionId: string): string {
+  return 'bank:' + JSON.stringify([source, bankTransactionId]);
+}
+
 export function buildPossibleDuplicateKey(input: PossibleDuplicateInput): string {
-  return hashFingerprintParts([
-    String(normalizeDateToUtcDayTimestamp(input.dateTs)),
+  return JSON.stringify([
+    normalizeDateToUtcDayTimestamp(input.dateTs),
     normalizePositiveAmountUnits(input.amountInUnits),
     input.direction,
   ]);
@@ -42,10 +50,9 @@ export function normalizeFingerprintText(value: string): string {
  * Inteiros são representados diretamente como string — sem ponto flutuante.
  */
 export function normalizePositiveAmountUnits(amountInUnits: number): string {
-  if (!Number.isFinite(amountInUnits) || amountInUnits <= 0 || !Number.isInteger(amountInUnits)) {
+  if (!Number.isSafeInteger(amountInUnits) || amountInUnits <= 0) {
     throw new Error(
-      `amountInUnits must be a positive integer. Received: ${amountInUnits}. ` +
-        'Use Math.round(amount * 10^precision) before fingerprinting.',
+      `amountInUnits must be a positive integer. Received: ${amountInUnits}.`,
     );
   }
 
@@ -54,16 +61,4 @@ export function normalizePositiveAmountUnits(amountInUnits: number): string {
 
 export function isValidDirection(direction: string): direction is Direction {
   return direction === 'in' || direction === 'out';
-}
-
-function hashFingerprintParts(parts: string[]): string {
-  const serialized = parts.join('|');
-  let hash = 0x811c9dc5;
-
-  for (let index = 0; index < serialized.length; index += 1) {
-    hash ^= serialized.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193);
-  }
-
-  return `fp_${(hash >>> 0).toString(16).padStart(8, '0')}`;
 }

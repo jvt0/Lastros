@@ -55,7 +55,10 @@ function parseDateByFormat(
   value: string,
   format: ImportDateFormat,
 ): { year: number; month: number; day: number } {
-  const parts = value.match(/^(\d{2,4})[/-](\d{2})[/-](\d{2,4})$/);
+  const pattern = format === 'yyyy-MM-dd'
+    ? /^(\d{4})-(\d{2})-(\d{2})$/
+    : /^(\d{2})\/(\d{2})\/(\d{4})$/;
+  const parts = value.match(pattern);
 
   if (!parts) {
     throw new Error(`Date "${value}" does not match format "${format}".`);

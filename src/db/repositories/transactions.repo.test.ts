@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Transaction } from '../../domain/types'
 import { db } from '../db'
@@ -99,6 +99,28 @@ describe('transactions.repo', () => {
 
     expect(await db.transactions.count()).toBe(0)
     expect(await db.files.count()).toBe(0)
+  })
+
+  it('reverte todas as limpezas se uma tabela falha depois de arquivos e transações', async () => {
+    const file = { id: 'file-1', name: 'clear.csv', sourceType: 'inter' as const, hash: 'h-clear',
+      uploadedAt: '2024-01-01T00:00:00.000Z', rowCount: 1, validRowCount: 1, ignoredRowCount: 0 }
+    const tx = makeTransaction()
+    await db.files.add(file)
+    await db.transactions.add(tx)
+    await db.settings.add({ key: 'synthetic', value: true })
+
+    const failingClear = vi.spyOn(db.settings, 'clear').mockRejectedValueOnce(new Error('Falha sintética'))
+    try {
+      await expect(clearAll()).rejects.toThrow('Falha sintética')
+      expect(await db.files.toArray()).toEqual([file])
+      expect(await db.transactions.toArray()).toEqual([tx])
+      expect(await db.settings.count()).toBe(1)
+    } finally {
+      failingClear.mockRestore()
+    }
+
+    await clearAll()
+    expect(await Promise.all(db.tables.map(table => table.count()))).toEqual([0, 0, 0, 0])
   })
 
   it('Money Pattern: amountInUnits de 1 centavo (R$0,01) armazenado e recuperado sem drift', async () => {

@@ -19,6 +19,7 @@ export type ImportedFile = {
   rowCount: number;
   validRowCount: number;
   ignoredRowCount: number;
+  possibleDuplicateCount?: number;
   templateId?: string;
   notes?: string;
 };
@@ -43,8 +44,9 @@ export type Transaction = {
   description: string;
   /** Campo gerado pela normalização de descrição para agrupamento por padrão de consumo */
   descriptionNormalized: string;
-  /** ID original da linha no arquivo fonte — parte do fingerprint para preservar transações idênticas */
+  /** Identidade da linha dentro do arquivo fonte. */
   sourceRowId: string;
+  bankTransactionId?: string;
   counterparty?: string;
   counterpartyNormalized?: string;
   bankName?: string;

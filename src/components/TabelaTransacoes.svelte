@@ -1,17 +1,10 @@
 <script lang="ts">
-  export interface Transacao {
-    id: string
-    data: string
-    tipo: 'entrada' | 'saida'
-    destinatario: string
-    descricao: string
-    valor: number
-    banco_origem: string
-    propria: boolean
-  }
+  import type { TransacaoView } from '../stores/financeStore.svelte'
+  import { parseBrlAmount } from '../normalization/amount'
+  import { formatMoney, summarizeAmounts } from '../utils/money'
 
   interface Props {
-    transacoes: Transacao[]
+    transacoes: TransacaoView[]
     ongoUpload: () => void
   }
 
@@ -45,8 +38,8 @@
   )
 
   const byTipo = $derived(
-    filterTipo === 'entrada' ? byBanco.filter(t => t.valor > 0) :
-    filterTipo === 'saida'   ? byBanco.filter(t => t.valor < 0) :
+    filterTipo === 'entrada' ? byBanco.filter(t => t.valorEmCentavos > 0) :
+    filterTipo === 'saida'   ? byBanco.filter(t => t.valorEmCentavos < 0) :
     byBanco
   )
 
@@ -56,11 +49,15 @@
     byTipo
   )
 
-  const byMinVal = $derived(
-    filterMinVal
-      ? byPropria.filter(t => Math.abs(t.valor) >= Number(filterMinVal))
-      : byPropria
-  )
+  const minCentavos = $derived.by(() => {
+    if (!filterMinVal) return 0
+    try {
+      return parseBrlAmount(filterMinVal, '.').signedUnits
+    } catch {
+      return 0
+    }
+  })
+  const byMinVal = $derived(byPropria.filter(t => Math.abs(t.valorEmCentavos) >= minCentavos))
 
   const bySearch = $derived(
     search
@@ -72,7 +69,7 @@
       : byMinVal
   )
 
-  const sorted: Transacao[] = $derived.by(() => {
+  const sorted: TransacaoView[] = $derived.by(() => {
     const rows = [...bySearch]
     if (sortKey === 'date') {
       return rows.sort((a, b) =>
@@ -83,24 +80,15 @@
     }
     return rows.sort((a, b) =>
       sortDir === 'desc'
-        ? Math.abs(b.valor) - Math.abs(a.valor)
-        : Math.abs(a.valor) - Math.abs(b.valor)
+        ? Math.abs(b.valorEmCentavos) - Math.abs(a.valorEmCentavos)
+        : Math.abs(a.valorEmCentavos) - Math.abs(b.valorEmCentavos)
     )
   })
 
   // ── Métricas e paginação derivadas ───────────────────────────
   const totalPages = $derived(Math.max(1, Math.ceil(sorted.length / PAGE_SIZE)))
   const pageRows   = $derived(sorted.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE))
-  const totalEnt   = $derived(sorted.filter(t => t.valor > 0).reduce((a, t) => a + t.valor, 0))
-  const totalSai   = $derived(sorted.filter(t => t.valor < 0).reduce((a, t) => a + Math.abs(t.valor), 0))
-
-  // ── Utilitários de formatação ─────────────────────────────────
-  function fmt(v: number): string {
-    return 'R$ ' + Math.abs(v).toLocaleString('pt-BR', {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    })
-  }
+  const totals = $derived(summarizeAmounts(sorted.map(tx => tx.valorEmCentavos)))
 
   /** Converte ISO 'yyyy-MM-dd' para 'dd/MM/yyyy'. Retorna a string original se já estiver em outro formato. */
   function fmtDate(iso: string): string {
@@ -123,7 +111,7 @@
 
 {#snippet valorCell(valor: number)}
   <td class={valor >= 0 ? 'valor-pos' : 'valor-neg'}>
-    {valor >= 0 ? '+' : '-'}{fmt(valor)}
+    {valor >= 0 ? '+' : '-'}{formatMoney(Math.abs(valor), 'BRL')}
   </td>
 {/snippet}
 
@@ -179,8 +167,9 @@
         type="number"
         placeholder="0"
         min="0"
-        bind:value={filterMinVal}
-        oninput={resetPage}
+        step="0.01"
+        value={filterMinVal}
+        oninput={(event) => { filterMinVal = event.currentTarget.value; resetPage() }}
         style="width:100px"
       />
     </div>
@@ -212,8 +201,8 @@
   <div class="count-info">
     <span>{sorted.length.toLocaleString('pt-BR')} transacoes</span>
     <span class="totals">
-      <span style="color:var(--green)">+{fmt(totalEnt)}</span>
-      <span style="color:var(--red)">-{fmt(totalSai)}</span>
+      <span style="color:var(--green)">+{formatMoney(totals.incoming, 'BRL')}</span>
+      <span style="color:var(--red)">-{formatMoney(totals.outgoing, 'BRL')}</span>
     </span>
   </div>
 
@@ -242,7 +231,7 @@
               </td>
               <td class="desc-cell">{tx.descricao}</td>
               <td>{@render bancoBadge(tx.banco_origem)}</td>
-              {@render valorCell(tx.valor)}
+              {@render valorCell(tx.valorEmCentavos)}
             </tr>
           {/each}
         </tbody>

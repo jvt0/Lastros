@@ -5,15 +5,14 @@
   import TabelaTransacoes from './components/TabelaTransacoes.svelte'
   import UploadZone from './components/UploadZone.svelte'
   import { financeStore } from './stores/financeStore.svelte'
+  import { summarizeAmounts } from './utils/money'
 
   // ── Navegação ─────────────────────────────────────────────────
   let activeTab = $state<TabId>('transacoes')
 
   // ── Métricas derivadas do store real ──────────────────────────
   const totalTransacoes = $derived(financeStore.transacoes.length)
-  const volume   = $derived(financeStore.transacoes.reduce((a, t) => a + Math.abs(t.valor), 0))
-  const entradas = $derived(financeStore.transacoes.filter(t => t.valor > 0).reduce((a, t) => a + t.valor, 0))
-  const saidas   = $derived(financeStore.transacoes.filter(t => t.valor < 0).reduce((a, t) => a + Math.abs(t.valor), 0))
+  const summary = $derived(summarizeAmounts(financeStore.transacoes.map(tx => tx.valorEmCentavos)))
 
   // ── Toast ─────────────────────────────────────────────────────
   let toastMsg     = $state('')
@@ -26,23 +25,12 @@
   }
 
   // ── Handlers UploadZone → store ───────────────────────────────
-  async function handleFiles(files: FileList) {
-    await financeStore.processUpload(files)
-    if (financeStore.error) {
-      showToast(financeStore.error, 'var(--red)')
-    } else {
-      showToast(`Importação concluída — ${financeStore.transacoes.length} transações no total`)
-    }
-  }
-
   async function handleRemove(id: string) {
-    await financeStore.removeFile(id)
-    showToast('Arquivo removido', 'var(--red)')
+    if (await financeStore.removeFile(id)) showToast('Arquivo removido')
   }
 
   async function handleClearAll() {
-    await financeStore.clearAll()
-    showToast('Todos os arquivos removidos', 'var(--red)')
+    if (await financeStore.clearAll()) showToast('Base local removida')
   }
 </script>
 
@@ -51,9 +39,24 @@
 <div class="main">
   <Tabs active={activeTab} onchange={(tab) => (activeTab = tab)} />
 
+  {#if financeStore.dataError}
+    <p class="feedback-error" role="alert">{financeStore.dataError}</p>
+  {/if}
+  {#if financeStore.error}
+    <p class="feedback-error" role="alert">{financeStore.error}</p>
+  {/if}
+
   {#if activeTab === 'transacoes'}
-    <ResumoCards {totalTransacoes} {volume} {entradas} {saidas} arquivos={financeStore.arquivos.length} />
-    <TabelaTransacoes transacoes={financeStore.transacoes} ongoUpload={() => (activeTab = 'upload')} />
+    {#if !financeStore.dataError}
+      <ResumoCards
+        {totalTransacoes}
+        volume={summary.volume}
+        entradas={summary.incoming}
+        saidas={summary.outgoing}
+        arquivos={financeStore.arquivos.length}
+      />
+      <TabelaTransacoes transacoes={financeStore.transacoes} ongoUpload={() => (activeTab = 'upload')} />
+    {/if}
 
   {:else if activeTab === 'pessoas'}
     <div class="empty-state">
@@ -86,7 +89,9 @@
       arquivos={financeStore.arquivos}
       onremove={handleRemove}
       onclearall={handleClearAll}
-      onfiles={handleFiles}
+      falhas={financeStore.falhasDeImportacao}
+      loading={financeStore.loading}
+      onfiles={financeStore.processUpload}
     />
   {/if}
 </div>
@@ -98,6 +103,7 @@
 </div>
 
 <style>
+  .feedback-error { color: var(--red); margin-bottom: 16px; }
   .toast {
     position: fixed;
     bottom: 24px;

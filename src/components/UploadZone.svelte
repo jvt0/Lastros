@@ -1,23 +1,20 @@
 <script lang="ts">
-  export interface ArquivoCarregado {
-    id: string
-    nome: string
-    meta: string
-    status: 'ok' | 'warn' | 'err'
-  }
+  import type { ArquivoView } from '../stores/financeStore.svelte'
 
   interface Props {
-    arquivos: ArquivoCarregado[]
+    arquivos: ArquivoView[]
+    falhas: ArquivoView[]
+    loading: boolean
     onremove:   (id: string) => void
     onclearall: () => void
     onfiles:    (files: FileList) => void
   }
 
-  const { arquivos, onremove, onclearall, onfiles }: Props = $props()
+  const { arquivos, falhas, loading, onremove, onclearall, onfiles }: Props = $props()
 
   let dragOver = $state(false)
 
-  const statusLabel: Record<ArquivoCarregado['status'], string> = {
+  const statusLabel: Record<ArquivoView['status'], string> = {
     ok:   'ok',
     warn: 'aviso',
     err:  'erro',
@@ -26,22 +23,13 @@
   function handleDrop(e: DragEvent) {
     e.preventDefault()
     dragOver = false
-    if (e.dataTransfer?.files?.length) {
-      for (const file of Array.from(e.dataTransfer.files)) {
-        console.log('[DEBUG] 1. Arquivo recebido na UI (drop):', file.name)
-      }
-      onfiles(e.dataTransfer.files)
-    }
+    if (!loading && e.dataTransfer?.files?.length) onfiles(e.dataTransfer.files)
   }
 
   function handleFileChange(e: Event) {
     const input = e.currentTarget as HTMLInputElement
-    if (input.files?.length) {
-      for (const file of Array.from(input.files)) {
-        console.log('[DEBUG] 1. Arquivo recebido na UI (input):', file.name)
-      }
-      onfiles(input.files)
-    }
+    if (input.files?.length) onfiles(input.files)
+    input.value = ''
   }
 </script>
 
@@ -76,6 +64,7 @@
       type="file"
       multiple
       accept=".csv"
+      disabled={loading}
       style="display:none"
       onchange={handleFileChange}
     />
@@ -92,7 +81,7 @@
       </div>
       <div class="how-step">
         <span class="how-num">3</span>
-        <p class="how-text">Transacoes duplicadas sao <strong>ignoradas silenciosamente</strong>.</p>
+        <p class="how-text">Duplicatas confirmadas são ignoradas e possíveis duplicatas são preservadas.</p>
       </div>
       <div class="how-step">
         <span class="how-num">4</span>
@@ -111,7 +100,7 @@
       <div class="uf-title">
         <span>Arquivos carregados</span>
         {#if arquivos.length > 0}
-          <button type="button" class="uf-clear" onclick={onclearall}>Remover todos</button>
+          <button type="button" class="uf-clear" disabled={loading} onclick={onclearall}>Remover todos</button>
         {/if}
       </div>
 
@@ -126,18 +115,34 @@
               <p class="uf-meta">{arq.meta}</p>
             </div>
             <span class="uf-status {`uf-${arq.status}`}">{statusLabel[arq.status]}</span>
-            <button type="button" class="uf-remove" aria-label="Remover {arq.nome}" onclick={() => onremove(arq.id)}>
+            <button type="button" class="uf-remove" disabled={loading} aria-label="Remover {arq.nome}" onclick={() => onremove(arq.id)}>
               ×
             </button>
           </div>
         {/each}
       {/if}
     </div>
+    {#if falhas.length > 0}
+      <div class="uploaded-files import-feedback" aria-live="polite">
+        <div class="uf-title">Resultados sem gravação</div>
+        {#each falhas as arq (arq.id)}
+          <div class="uf-item">
+            <div class="uf-info">
+              <p class="uf-name">{arq.nome}</p>
+              <p class="uf-meta row-errors">{arq.meta}</p>
+            </div>
+            <span class="uf-status {`uf-${arq.status}`}">{statusLabel[arq.status]}</span>
+          </div>
+        {/each}
+      </div>
+    {/if}
   </div>
 
 </div>
 
 <style>
+  .import-feedback { margin-top: 11px; }
+  .row-errors { white-space: pre-line; overflow-wrap: anywhere; }
   .upload-layout {
     display: grid;
     grid-template-columns: 1fr 1fr;

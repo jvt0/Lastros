@@ -97,45 +97,19 @@ describe('Stress Tests: Pipeline de Importação', () => {
   // 2. COLISÃO DE FINGERPRINT — Deduplicação cross-bank
   // ─────────────────────────────────────────────────────────────────────────
   describe('Colisão de fingerprint: deduplicação entre bancos distintos', () => {
-    it('deduplicação cross-banco exige mesmo sourceRowId além do mesmo conteúdo', async () => {
-      // Com o novo fingerprint (Conteúdo + sourceRowId), dois arquivos de bancos diferentes
-      // com MESMO conteúdo mas DIFERENTES IDs de linha geram registros distintos.
-      // Isso é correto: não podemos saber se são a mesma transação ou coincidência.
-      //
-      // A deduplicação cross-arquivo apenas funciona quando sourceRowId também coincide
-      // (ex: re-exportação do mesmo extrato com header diferente).
-      const sharedTx: StructuredImportTransaction = {
-        id: 'row-1',
-        date: '2024-06-01',
-        amount: 1500,
-        description: 'Salario',
-        direction: 'in',
-      }
-
-      // 1ª importação: Inter, row-1
+    it('mantém identificadores bancários iguais em bancos diferentes', async () => {
+      const transaction = makeTx({ bankTransactionId: 'bank-1' })
       await runImportPipeline({
-        file: makeFileInput('file-inter', 'hash-inter'),
-        transactions: [sharedTx],
+        file: { ...makeFileInput('file-inter', 'hash-inter'), sourceType: 'inter' },
+        transactions: [transaction],
       })
-
-      // 2ª importação: Nubank, mesmo conteúdo mas row-A (sourceRowId diferente) → NÃO é duplicata
-      const resultNubank = await runImportPipeline({
+      const result = await runImportPipeline({
         file: { ...makeFileInput('file-nubank', 'hash-nubank'), sourceType: 'nubank' },
-        transactions: [{ ...sharedTx, id: 'row-A' }],
+        transactions: [transaction],
       })
 
-      expect(resultNubank.newCount).toBe(1)
-      expect(resultNubank.duplicateCount).toBe(0)
+      expect(result).toMatchObject({ newCount: 1, duplicateCount: 0, possibleDuplicateCount: 0 })
       expect(await db.transactions.count()).toBe(2)
-
-      // Prova do inverso: mesmo sourceRowId → É deduplicado corretamente
-      const resultNubankSameRow = await runImportPipeline({
-        file: { ...makeFileInput('file-nubank-2', 'hash-nubank-2'), sourceType: 'nubank' },
-        transactions: [{ ...sharedTx, id: 'row-1' }], // mesmo sourceRowId do Inter
-      })
-
-      expect(resultNubankSameRow.duplicateCount).toBe(1)
-      expect(await db.transactions.count()).toBe(2) // banco inalterado
     })
 
     it('aceita transações que diferem apenas na direção como registros independentes', async () => {
@@ -227,12 +201,13 @@ describe('Stress Tests: Pipeline de Importação', () => {
       console.log(`[load-test] ${TOTAL} transações importadas em ${elapsed.toFixed(1)}ms`)
     })
 
-    it('re-importa o mesmo lote de 5.000 e bloqueia tudo como duplicata', async () => {
+    it('re-importa um lote de 5.000 identificadores bancários e bloqueia duplicatas', async () => {
       // Timeout estendido: fake-indexeddb é ~10× mais lento que IndexedDB nativo do browser.
       // Em produção, `anyOf(5000)` com índice nativo é sub-segundo.
       const TOTAL = 5_000
       const transactions: StructuredImportTransaction[] = Array.from({ length: TOTAL }, (_, i) => ({
         id: `row-${i}`,
+        bankTransactionId: `bank-${i}`,
         date: '2024-01-01',
         amount: i + 1,
         description: `Transacao carga ${i}`,
@@ -265,6 +240,7 @@ describe('Stress Tests: Pipeline de Importação', () => {
         { length: UNIQUE_TX },
         (_, i) => ({
           id: `row-${i}`,
+        bankTransactionId: `bank-${i}`,
           date: '2024-03-01',
           amount: (i + 1) * 10,
           description: `Transacao fixa ${i}`,
@@ -303,8 +279,8 @@ describe('Stress Tests: Pipeline de Importação', () => {
 
     it('é idempotente: importar o mesmo arquivo 10 vezes (hashes diferentes) não altera o resultado', async () => {
       const transactions: StructuredImportTransaction[] = [
-        makeTx({ amount: 777, description: 'Idempotente A' }),
-        makeTx({ amount: 888, description: 'Idempotente B' }),
+        makeTx({ bankTransactionId: 'bank-a', amount: 777, description: 'Idempotente A' }),
+        makeTx({ bankTransactionId: 'bank-b', amount: 888, description: 'Idempotente B' }),
       ]
 
       // Simula o usuário importando arquivos "diferentes" (hashes diferentes)

@@ -1,0 +1,131 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { db } from '../db/db'
+import type { Transaction } from '../domain/types'
+import { financeStore } from './financeStore.svelte'
+
+const nubank = 'Data,Valor,Identificador,Descrição'
+const inter = 'Data Lançamento;Histórico;Descrição;Valor;Saldo'
+
+function files(...entries: [name: string, contents: string][]): FileList {
+  return entries.map(([name, contents]) => new File([contents], name)) as unknown as FileList
+}
+
+describe('financeStore', () => {
+  beforeEach(async () => {
+    await vi.waitFor(() => expect(financeStore.loading).toBe(false))
+    await financeStore.clearAll()
+  })
+
+  afterEach(() => vi.restoreAllMocks())
+
+  it('deduplica extratos Nubank sobrepostos e preserva compras com identificadores diferentes', async () => {
+    await financeStore.processUpload(files(
+      ['original.csv', `${nubank}\n01/08/2025,-4.50,bank-a,Café\n01/08/2025,-4.50,bank-b,Café`],
+      ['sobreposto.csv', `${nubank}\n02/08/2025,1.00,bank-c,Teste\n01/08/2025,-4.50,bank-a,Café reexportado`],
+    ))
+
+    const persisted = await db.transactions.toArray()
+    expect(persisted.map(tx => tx.bankTransactionId).sort()).toEqual(['bank-a', 'bank-b', 'bank-c'])
+    expect(persisted.filter(tx => tx.amountInUnits === 450)).toHaveLength(2)
+    expect(financeStore.falhasDeImportacao).toEqual([])
+    expect(financeStore.arquivos.find(file => file.nome === 'sobreposto.csv')).toMatchObject({
+      meta: expect.stringContaining('2 linhas · 1 nova · 1 duplicata ignorada · 0 possíveis duplicatas preservadas'),
+      status: 'warn',
+    })
+  })
+
+  it('preserva e sinaliza transações idênticas do Inter sem identificador bancário', async () => {
+    const linha = '01/08/2025;Compra;Café;-4,50;10,00'
+    await financeStore.processUpload(files(
+      ['inter-a.csv', `${inter}\n${linha}\n${linha}`],
+      ['inter-b.csv', `Extrato da conta\n${inter}\n${linha}`],
+    ))
+
+    expect(await db.transactions.count()).toBe(3)
+    expect(financeStore.transacoes.map(tx => tx.valorEmCentavos)).toEqual([-450, -450, -450])
+    expect(await db.files.orderBy('name').toArray()).toMatchObject([
+      { name: 'inter-a.csv', ignoredRowCount: 0, possibleDuplicateCount: 2 },
+      { name: 'inter-b.csv', ignoredRowCount: 0, possibleDuplicateCount: 1 },
+    ])
+  })
+
+  it('trata identificadores ausentes e placeholders como suspeitas preservadas', async () => {
+    await financeStore.processUpload(files(
+      ['a.csv', `${nubank}\n01/08/2025,-4.50,-,Café`],
+      ['b.csv', `${nubank}\n01/08/2025,-4.50,,Café`],
+    ))
+
+    expect((await db.transactions.toArray()).map(tx => tx.bankTransactionId)).toEqual([undefined, undefined])
+    expect(await db.files.orderBy('name').toArray()).toMatchObject([
+      { ignoredRowCount: 0, possibleDuplicateCount: 0 },
+      { ignoredRowCount: 0, possibleDuplicateCount: 1 },
+    ])
+  })
+
+  it('relata arquivos inválidos sem gravar suas linhas válidas e conclui os demais', async () => {
+    await financeStore.processUpload(files(
+      ['inter-invalido.csv', `${inter}\n01/08/2025;Pix;Teste;0,10;0,10\n01/08/2025;Pix;Teste;1e3;0,10`],
+      ['nu-invalido.csv', `${nubank}\n01/08/2025,1.00,bank-a,Teste\n31/02/2025,2.00,bank-b,Teste`],
+      ['nu-valido.csv', `${nubank}\n01/08/2025,0.20,bank-c,Teste`],
+    ))
+
+    expect(await db.transactions.count()).toBe(1)
+    expect(await db.files.toArray()).toMatchObject([{ name: 'nu-valido.csv', validRowCount: 1 }])
+    expect(financeStore.transacoes[0].valorEmCentavos).toBe(20)
+    expect(financeStore.falhasDeImportacao).toMatchObject([
+      { nome: 'inter-invalido.csv', meta: expect.stringMatching(/Linha 3.*Valor inválido/), status: 'err' },
+      { nome: 'nu-invalido.csv', meta: expect.stringMatching(/Linha 3.*Data inválida/), status: 'err' },
+    ])
+  })
+
+  it('relata falha de persistência por arquivo e permite reimportar após a falha', async () => {
+    const entries = files(['teste.csv', `${nubank}\n01/08/2025,1.00,bank-a,Teste`])
+    vi.spyOn(db.transactions, 'bulkAdd').mockRejectedValueOnce(new Error('Quota excedida'))
+    await financeStore.processUpload(entries)
+
+    expect(financeStore.falhasDeImportacao).toMatchObject([
+      { nome: 'teste.csv', meta: 'Importação não gravada. Quota excedida', status: 'err' },
+    ])
+    expect(financeStore.arquivos).toEqual([])
+    expect(await db.files.count()).toBe(0)
+    expect(await db.transactions.count()).toBe(0)
+
+    await financeStore.processUpload(entries)
+    expect(financeStore.falhasDeImportacao).toEqual([])
+    expect(await db.transactions.count()).toBe(1)
+  })
+
+  it('mantém a base e a interface ao falhar a exclusão e confirma sucesso após persistir', async () => {
+    await financeStore.processUpload(files(['teste.csv', `${nubank}\n01/08/2025,1.00,bank-a,Teste`]))
+    vi.spyOn(db.files, 'clear').mockRejectedValueOnce(new Error('Falha sintética'))
+
+    await expect(financeStore.clearAll()).resolves.toBe(false)
+    expect(financeStore.error).toMatch(/Falha sintética/)
+    expect(financeStore.arquivos).toHaveLength(1)
+    expect(financeStore.transacoes).toHaveLength(1)
+    expect(await db.files.count()).toBe(1)
+    expect(await db.transactions.count()).toBe(1)
+
+    await expect(financeStore.clearAll()).resolves.toBe(true)
+    expect(await db.files.count()).toBe(0)
+    expect(await db.transactions.count()).toBe(0)
+    expect(financeStore.arquivos).toEqual([])
+    expect(financeStore.transacoes).toEqual([])
+  })
+
+  it('avisa sobre uma base legada sem apresentar totais parciais ou alterar registros', async () => {
+    const legacy = {
+      id: 'legacy', amount: 4.50, dateTs: Date.UTC(2025, 7, 1), direction: 'out', fingerprint: 'legacy',
+    }
+    await db.transactions.add(legacy as unknown as Transaction)
+
+    await financeStore.processUpload(files(['teste.csv', `${nubank}\n01/08/2025,1.00,bank-a,Teste`]))
+
+    expect(financeStore.dataError).toMatch(/1 lançamento.*formato monetário incompatível/)
+    expect(financeStore.transacoes).toEqual([])
+    expect(financeStore.arquivos).toHaveLength(1)
+    expect(await db.transactions.get('legacy')).toEqual(legacy)
+    expect(await db.transactions.count()).toBe(2)
+  })
+})

@@ -15,7 +15,7 @@ describe('Nubank Parser', () => {
     expect(result[1].description).toContain('Pix - Cayo');
   });
 
-  it('deve ser resiliente a linhas vazias ou incompletas', () => {
+  it('ignora registros completamente vazios', () => {
     const csvComBuracos = `Data,Valor,Identificador,Descrição
 01/08/2025,10.00,id-1,Ok
 , , ,
@@ -30,14 +30,11 @@ describe('Nubank Parser', () => {
     expect(parseNubankCsv(csvSoHeader, 'vazio.csv')).toHaveLength(0);
   });
 
-  it('filtra linha com menos de 4 colunas sem quebrar o parse das demais', () => {
+  it('rejeita o arquivo quando uma linha tem menos de quatro colunas', () => {
     const csv = `Data,Valor,Identificador,Descrição
 01/08/2025,100.00,id-1,Pagamento Completo
 01/08/2025,50.00`;
-    // Segunda linha tem apenas 2 colunas — deve ser filtrada pelo filtro defensivo
-    const result = parseNubankCsv(csv);
-    expect(result).toHaveLength(1);
-    expect(result[0].amount).toBe('100.00');
+    expect(() => parseNubankCsv(csv)).toThrow(/Linha 3.*4 colunas/);
   });
 
   it('preserva unicode e emoji na descrição raw', () => {
@@ -69,4 +66,33 @@ describe('Nubank Parser', () => {
     expect(result[0].amount).toBe('10.00');
     expect(result[0].description).toBe('Pagamento');
   });
+
+  it('mapeia colunas reordenadas e devolve identificador e direção', () => {
+    const csv = 'Identificador,Descrição,Data,Valor\n id-1 ,Café,01/08/2025,-0.01';
+    expect(parseNubankCsv(csv)[0]).toMatchObject({
+      bankTransactionId: 'id-1', direction: 'out', sourceLine: 2,
+    });
+  });
+
+  it.each([
+    ['Data,Valor,ID,Descrição', /Linha 1.*Identificador/],
+    ['Data,Valor,Identificador,Descrição,VALOR', /Linha 1.*repetidas/],
+  ])('rejeita cabeçalho inválido %s', (csv, error) => {
+    expect(() => parseNubankCsv(csv)).toThrow(error);
+  });
+
+  it('reporta malformações na linha física após células com quebra de linha', () => {
+    const csv = 'Data,Valor,Identificador,Descrição\r\n' +
+      '01/08/2025,1.00,id-1,"Primeira\r\nsegunda"\r\n\r\n' +
+      '31/04/2025,-1.234,id-2,Teste\r\n' +
+      '01/08/2025,1.00,id-3,"Sem aspas finais';
+
+    expect(() => parseNubankCsv(csv)).toThrow(/Linha 5.*Data inválida.*Valor inválido[\s\S]*Linha 6.*CSV malformado/);
+  });
+
+  it.each(['NaN', 'Infinity', '1e3', '--1.00', 'R$ 4.05', '0', '90071992547409.92'])(
+    'rejeita o valor %s',
+    amount => expect(() => parseNubankCsv(`Data,Valor,Identificador,Descrição\n01/08/2025,${amount},id-1,Teste`))
+      .toThrow(/Linha 2/),
+  );
 });

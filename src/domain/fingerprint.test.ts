@@ -127,6 +127,7 @@ describe('buildTransactionFingerprint', () => {
       dateTs: Date.UTC(2024, 2, 15),
       direction: 'out',
       description: 'PIX   Enviado',
+      fileId: 'file-test',
       sourceRowId: 'row-0',
     })
 
@@ -135,18 +136,20 @@ describe('buildTransactionFingerprint', () => {
       dateTs: Date.UTC(2024, 2, 15),
       direction: 'out',
       description: 'pix enviado',
+      fileId: 'file-test',
       sourceRowId: 'row-0',
     })
 
     expect(a).toBe(b)
   })
 
-  it('é determinístico: mesmos inputs em chamadas separadas geram o mesmo hash', () => {
+  it('é determinístico: mesmos inputs em chamadas separadas geram a mesma chave', () => {
     const input = {
       amountInUnits: 5000,
       dateTs: Date.UTC(2024, 5, 1),
       direction: 'in' as const,
       description: 'Salário',
+      fileId: 'file-test',
       sourceRowId: 'row-42',
     }
     // Não deve depender de estado global — duas chamadas idênticas = mesmo resultado
@@ -159,6 +162,7 @@ describe('buildTransactionFingerprint', () => {
       dateTs: Date.UTC(2024, 2, 15),
       direction: 'out' as const,
       description: 'Pix enviado',
+      fileId: 'file-test',
       sourceRowId: 'row-1',
     }
     const original = buildTransactionFingerprint(base)
@@ -176,6 +180,7 @@ describe('buildTransactionFingerprint', () => {
       dateTs: Date.UTC(2024, 3, 1),
       direction: 'out',
       description: 'Cafezinho',
+      fileId: 'file-test',
       sourceRowId: 'row-3',
     })
 
@@ -184,21 +189,24 @@ describe('buildTransactionFingerprint', () => {
       dateTs: Date.UTC(2024, 3, 1),
       direction: 'out',
       description: 'Cafezinho',
+      fileId: 'file-test',
       sourceRowId: 'row-7',
     })
 
     expect(cafe1).not.toBe(cafe2)
   })
 
-  it('retorna string no formato fp_XXXXXXXX (prefixo + hex de 8 dígitos)', () => {
-    const fp = buildTransactionFingerprint({
+  it('restringe o fingerprint sem identificador bancário ao arquivo', () => {
+    const input = {
       amountInUnits: 1,
       dateTs: Date.UTC(2024, 0, 1),
-      direction: 'out',
+      direction: 'out' as const,
       description: 'teste',
+      fileId: 'file-test',
       sourceRowId: 'row-0',
-    })
-    expect(fp).toMatch(/^fp_[0-9a-f]{8}$/)
+    }
+    expect(buildTransactionFingerprint({ ...input, fileId: 'a' }))
+      .not.toBe(buildTransactionFingerprint({ ...input, fileId: 'b' }))
   })
 })
 

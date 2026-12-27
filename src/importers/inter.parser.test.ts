@@ -65,7 +65,7 @@ Data Lançamento;Histórico;Descrição;Valor;Saldo
 
     expect(result[0].raw).toMatchObject({
       arquivoFonte: 'rastreavel.csv',
-      indexNoArquivo: expect.any(Number),
+      indexNoArquivo: '2',
       linhaOriginal: expect.any(String),
     });
   });
@@ -81,5 +81,31 @@ Data Lançamento;Histórico;Descrição;Valor;Saldo
     const uniqueIds = new Set(ids);
     // Nenhum id deve se repetir dentro do mesmo lote
     expect(uniqueIds.size).toBe(ids.length);
+  });
+
+  it('valida o cabeçalho obrigatório e informa sua linha após os metadados', () => {
+    expect(() => parseInterCsv('Extrato\n\nData Lançamento;Histórico;Valor'))
+      .toThrow(/Linha 3.*Descrição/);
+  });
+
+  it('aceita colunas reordenadas e deriva a direção do valor com sinal', () => {
+    const result = parseInterCsv('Valor;Descrição;Histórico;Data Lançamento\n-0,01;Teste;Pix;29/02/2024');
+    expect(result[0]).toMatchObject({ amount: '-0.01', direction: 'out', sourceLine: 2 });
+  });
+
+  it('relata cada linha inválida com sua posição no extrato', () => {
+    const csv = `Extrato
+
+Data Lançamento;Histórico;Descrição;Valor;Saldo
+29/02/2024;Pix;Válido;0,01;10,01
+
+31/02/2024;Pix;Inválido;1.2,00;0,00
+01-03-2024;Pix;Inválido;0,00;0,00
+12/03/2024;Pix;Inválido;1e3;0,00
+13/03/2024;Pix;Inválido;10,00`;
+
+    expect(() => parseInterCsv(csv)).toThrow(
+      /Linha 6.*Data inválida.*Valor inválido[\s\S]*Linha 7.*Data inválida.*zero[\s\S]*Linha 8.*Valor inválido[\s\S]*Linha 9.*5 colunas/,
+    );
   });
 });
