@@ -82,7 +82,6 @@
       {/if}
       <TabelaTransacoes
         transacoes={financeStore.transacoes}
-        totalArquivos={financeStore.arquivos.length}
         ongoUpload={() => (activeTab = 'upload')}
       />
     {/if}

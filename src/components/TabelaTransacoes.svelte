@@ -7,11 +7,10 @@
 
   interface Props {
     transacoes: TransacaoView[]
-    totalArquivos?: number
     ongoUpload: () => void
   }
 
-  const { transacoes, totalArquivos = 0, ongoUpload }: Props = $props()
+  const { transacoes, ongoUpload }: Props = $props()
 
   const PAGE_SIZE = 200
 
@@ -179,6 +178,16 @@
 
 <!-- ── Template ─────────────────────────────────────────────── -->
 
+{#snippet filteredTotals()}
+  <div class="totals-bar">
+    <span class="totals-label">Totais filtrados</span>
+    <div class="totals-values">
+      <span class="mono val-pos">+{formatMoney(totals.incoming, 'BRL')}</span>
+      <span class="mono val-neg">−{formatMoney(totals.outgoing, 'BRL')}</span>
+    </div>
+  </div>
+{/snippet}
+
 {#if transacoes.length === 0}
   <div class="empty-state">
     <svg class="empty-svg" viewBox="0 0 24 24" aria-hidden="true">
@@ -196,19 +205,16 @@
       <h2 class="section-title">Transações</h2>
       <small class="section-count">
         {sorted.length.toLocaleString('pt-BR')} {sorted.length === 1 ? 'lançamento' : 'lançamentos'}
-        {#if totalArquivos > 0}
-          · {totalArquivos.toLocaleString('pt-BR')} {totalArquivos === 1 ? 'arquivo' : 'arquivos'}
-        {/if}
       </small>
     </div>
 
     <!-- Filtros Desktop -->
-    <div class="panel desktop-only filters-panel">
+    <div class="desktop-only filters-panel">
       {@render filterControls('desk')}
     </div>
 
     <!-- Filtros Celular (recolhíveis) -->
-    <details class="panel mobile-only mobile-filters">
+    <details class="mobile-only mobile-filters">
       <summary class="mobile-filters-summary">
         <span>
           Filtros e ordenação
@@ -223,16 +229,8 @@
       </div>
     </details>
 
-    <!-- Totais filtrados -->
-    <div class="totals-bar">
-      <span class="totals-label">Totais filtrados</span>
-      <div class="totals-values">
-        <span class="mono val-pos">+{formatMoney(totals.incoming, 'BRL')}</span>
-        <span class="mono val-neg">−{formatMoney(totals.outgoing, 'BRL')}</span>
-      </div>
-    </div>
-
     {#if sorted.length === 0}
+      {@render filteredTotals()}
       <div class="empty-state">
         <h3 class="empty-title">Nenhuma transação encontrada</h3>
         <p class="empty-sub">Ajuste ou limpe os filtros selecionados para exibir os lançamentos.</p>
@@ -241,6 +239,7 @@
     {:else}
       <!-- Tabela Desktop -->
       <div class="panel table-panel desktop-only">
+        {@render filteredTotals()}
         <div class="table-wrap">
           <table class="tx-table">
             <thead>
@@ -283,6 +282,7 @@
 
       <!-- Lista Compacta Expansível no Celular -->
       <div class="panel mobile-list-panel mobile-only">
+        {@render filteredTotals()}
         {#each pageRows as tx (tx.id)}
           <details class="tx-item" class:tx-own={tx.propria}>
             <summary class="tx-summary">
@@ -327,7 +327,7 @@
     justify-content: space-between;
     gap: 12px;
     flex-wrap: wrap;
-    margin-bottom: 12px;
+    margin-bottom: 10px;
   }
 
   .section-title {
@@ -343,7 +343,7 @@
   }
 
   .filters-panel {
-    margin-bottom: 14px;
+    margin-bottom: 12px;
   }
 
   .tools {
@@ -406,9 +406,17 @@
     justify-content: space-between;
     gap: 10px;
     flex-wrap: wrap;
-    margin-bottom: 12px;
-    padding: 0 2px;
+    padding: 8px 0;
     font-size: 13px;
+  }
+
+  .table-panel .totals-bar {
+    padding-inline: 14px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .mobile-list-panel .totals-bar {
+    border-bottom: 1px solid var(--border);
   }
 
   .totals-label {
@@ -420,6 +428,8 @@
     align-items: center;
     gap: 14px;
     flex-wrap: wrap;
+    justify-content: flex-end;
+    margin-inline-start: auto;
     font-weight: 600;
   }
 
@@ -585,8 +595,7 @@
 
     /* ── Filtros recolhíveis no celular ── */
     .mobile-filters {
-      margin-bottom: 12px;
-      padding: 0 14px;
+      margin-bottom: 10px;
     }
 
     .mobile-filters-summary {
@@ -615,14 +624,8 @@
       transition: transform .15s;
     }
 
-    .mobile-filters-body {
-      padding: 4px 0 14px;
-      border-top: 1px solid var(--border);
-    }
-
     .tools {
       gap: 8px;
-      margin-top: 10px;
     }
 
     .tools > * {

@@ -83,7 +83,7 @@
 
 <style>
   .overview-section {
-    margin-bottom: 26px;
+    margin-bottom: 20px;
   }
 
   .overview-section .page-head {
@@ -137,7 +137,7 @@
 
   @media (max-width: 760px) {
     .overview-section {
-      margin-bottom: 22px;
+      margin-bottom: 16px;
     }
 
     .card {
