@@ -5,7 +5,8 @@ import { buildCounterpartyAnalytics } from '../analytics/counterparties'
 import { buildInsightsAnalytics } from '../analytics/insights'
 import type { Transaction } from '../domain/types'
 import { serializeTransactionsToCsv } from '../utils/export'
-import { createFinanceStore, financeStore } from './financeStore.svelte'
+import { generationKey } from '../db/generation'
+import { createFinanceStore } from './financeStore.svelte'
 
 const nubank = 'Data,Valor,Identificador,Descrição'
 const inter = 'Data Lançamento;Histórico;Descrição;Valor;Saldo'
@@ -15,7 +16,9 @@ function files(...entries: [name: string, contents: string][]): FileList {
 }
 
 describe('financeStore', () => {
+  let financeStore: ReturnType<typeof createFinanceStore>
   beforeEach(async () => {
+    financeStore = createFinanceStore()
     await vi.waitFor(() => expect(financeStore.loading).toBe(false))
     await financeStore.clearAll()
   })
@@ -263,7 +266,7 @@ describe('financeStore', () => {
     await expect(financeStore.updateClassification(target, rule)).rejects.toThrow('Falha sintética')
     expect(financeStore.loading).toBe(false)
     expect(financeStore.transacoes[0].category).toBeUndefined()
-    expect(await db.settings.count()).toBe(0)
+    expect(await db.settings.toCollection().primaryKeys()).toEqual([generationKey])
     await financeStore.updateClassification(target, rule)
     expect(financeStore.transacoes[0].category).toBe('Casa')
   })

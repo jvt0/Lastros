@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte'
   import Header from './components/Header.svelte'
   import Tabs, { type TabId } from './components/Tabs.svelte'
   import ResumoCards from './components/ResumoCards.svelte'
@@ -10,6 +11,8 @@
   import { exportLocalBackup } from './utils/export'
   import { summarizeAmounts } from './utils/money'
   import { buildSummaryAnalytics } from './analytics/summary'
+
+  onMount(financeStore.watchGeneration)
 
   // ── Navegação ─────────────────────────────────────────────────
   let activeTab = $state<TabId>('transacoes')
@@ -57,22 +60,27 @@
 <Header
   {totalTransacoes}
   totalArquivos={financeStore.arquivos.length}
-  showStatus={!financeStore.initialLoading && !financeStore.dataError}
-  canExport={!financeStore.dataError && financeStore.transactions.length > 0}
+  showStatus={!financeStore.stale && !financeStore.initialLoading && !financeStore.dataError}
+  canExport={!financeStore.stale && !financeStore.dataError && financeStore.transactions.length > 0}
   onexport={handleExportCsv}
 />
 
 <main class="shell">
   <Tabs active={activeTab} onchange={(tab) => (activeTab = tab)} />
 
-  {#if financeStore.dataError}
+  {#if !financeStore.stale && financeStore.dataError}
     <div class="feedback-error" role="alert">{financeStore.dataError}</div>
   {/if}
-  {#if financeStore.error}
+  {#if !financeStore.stale && financeStore.error}
     <div class="feedback-error" role="alert">{financeStore.error}</div>
   {/if}
 
-  {#if !financeStore.initialLoading}
+  {#if financeStore.stale}
+    <div class="feedback-error" role="alert">
+      A base local mudou em outra aba. Recarregue a página para acessar os dados atuais.
+      <button type="button" onclick={() => window.location.reload()}>Recarregar</button>
+    </div>
+  {:else if !financeStore.initialLoading}
     {#if activeTab === 'transacoes'}
       {#if !financeStore.dataError}
         {#if totalTransacoes > 0}

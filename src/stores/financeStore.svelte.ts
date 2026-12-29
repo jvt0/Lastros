@@ -1,3 +1,5 @@
+import { liveQuery } from 'dexie'
+import { readGeneration, renewGeneration } from '../db/generation'
 import { nanoid } from 'nanoid'
 import { AlreadyImportedError, runImportPipeline, type ImportPipelineInput } from '../pipeline/import.pipeline'
 import { findInterHeader, parseInterCsv } from '../importers/inter.parser'
@@ -10,6 +12,7 @@ import {
   classifyTransaction, emptyClassifications, classificationGroup, inheritedRule, normalizeRule,
   type ClassificationTarget, type ClassificationRule,
 } from '../analytics/classification'
+import { exportBackup, prepareRestore, type PendingRestore } from '../db/repositories/backup.repo'
 import { db } from '../db/db'
 import type { ImportedFile, SourceType, Transaction } from '../domain/types'
 
@@ -104,11 +107,76 @@ export function createFinanceStore() {
   let dataError = $state<string | null>(null)
   let error = $state<string | null>(null)
 
+  let generation: string | null | undefined
+  let stale = $state(false)
+  let pendingCheck = false
+
+  function assertGeneration(current: string | null) {
+    if (stale || current !== generation) {
+      stale = true
+      throw new Error('A base local mudou em outra aba. Recarregue esta página.')
+    }
+  }
+
+  async function assertCurrent() {
+    assertGeneration(await readGeneration())
+  }
+
+  // As transações aninhadas dos repositórios compartilham a transação Dexie
+  // externa. A restauração não pode ocorrer entre a conferência e a escrita.
+  function write<T>(operation: () => Promise<T>, allTables = false) {
+    const tables = allTables ? db.tables : [db.settings, db.files, db.transactions]
+    return db.transaction('rw', tables, async () => {
+      await assertCurrent()
+      return operation()
+    })
+  }
+
+  async function verifyView() {
+    if (loading) {
+      pendingCheck = true
+      return
+    }
+    const expected = generation
+    if (expected === undefined || stale) return
+    try {
+      const current = await readGeneration()
+      if (loading) pendingCheck = true
+      else if (generation === expected && current !== expected) stale = true
+    } catch {
+      // A verificação obrigatória de cada gravação continua ativa.
+    }
+  }
+
+  function finish() {
+    loading = false
+    if (pendingCheck) {
+      pendingCheck = false
+      void verifyView()
+    }
+  }
+
+  function watchGeneration() {
+    const subscription = liveQuery(readGeneration).subscribe(current => {
+      if (current !== generation) void verifyView()
+    })
+    const onVisible = () => { if (!document.hidden) void verifyView() }
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('pageshow', onVisible)
+    return () => {
+      subscription.unsubscribe()
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('pageshow', onVisible)
+    }
+  }
+
   async function loadData(): Promise<void> {
     try {
-      const [txs, files, rules] = await db.transaction('r', [db.transactions, db.files, db.settings], () =>
-        Promise.all([db.transactions.toArray(), db.files.toArray(), readClassifications()])
+      const [txs, files, rules, current] = await db.transaction('r', [db.transactions, db.files, db.settings], () =>
+        Promise.all([db.transactions.toArray(), db.files.toArray(), readClassifications(), readGeneration()])
       )
+      if (initialLoading) generation = current
+      else assertGeneration(current)
       const incompatibleCount = txs.filter(tx => !hasCompatibleAmount(tx)).length
       arquivos = files.map(fileToView)
       if (incompatibleCount > 0) {
@@ -122,6 +190,10 @@ export function createFinanceStore() {
       classifications = rules
       dataError = null
     } catch (cause) {
+      // Uma falha inicial não deve impedir a recuperação por backup se
+      // ainda for possível identificar a base. Nenhuma linha foi exibida.
+      if (initialLoading && generation === undefined)
+        generation = await readGeneration().catch(() => undefined)
       dataError = `Não foi possível ler a base local. ${errorMessage(cause)}`
     }
   }
@@ -149,7 +221,7 @@ export function createFinanceStore() {
     const clean = normalizeRule(rule)
     loading = true
     try {
-      await saveClassification(target, clean)
+      await write(() => saveClassification(target, clean))
       // Só refletir a mudança depois do commit, sem reler todos os extratos.
       const field = target.kind === 'transaction' ? 'transactions' : 'counterparties'
       const rules = new Map(classifications[field])
@@ -157,8 +229,41 @@ export function createFinanceStore() {
       else rules.delete(target.id)
       classifications = { ...classifications, [field]: rules }
     } finally {
-      loading = false
+      finish()
     }
+  }
+
+  async function exclusive<T>(operation: () => Promise<T>): Promise<T> {
+    if (loading) throw new Error('Aguarde a operação em andamento.')
+    loading = true
+    try {
+      return await operation()
+    } finally {
+      finish()
+    }
+  }
+
+  function inspectBackup(file: File) {
+    return exclusive(async () => {
+      const bytes = await file.arrayBuffer()
+      const json = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+      return prepareRestore(json, assertCurrent)
+    })
+  }
+
+  function restoreBackup(restore: PendingRestore) {
+    return exclusive(async () => {
+      generation = await restore.commit()
+      error = null
+      falhasDeImportacao = []
+      await loadData()
+      if (dataError) {
+        // A gravação foi confirmada. Não exponha dados da base substituída.
+        arquivos = []
+        rawTransactions = []
+        classifications = emptyClassifications()
+      }
+    })
   }
 
   async function processUpload(fileList: FileList): Promise<void> {
@@ -188,11 +293,11 @@ export function createFinanceStore() {
           }
 
           saving = true
-          const result = await runImportPipeline({
+          const result = await write(() => runImportPipeline({
             file: importedFile,
             transactions,
             options: { dateFormat: 'dd/MM/yyyy' },
-          })
+          }))
           // O resultado pode ser exibido mesmo se a releitura da base falhar.
           arquivos = [...arquivos, fileToView({
             ...importedFile,
@@ -202,6 +307,7 @@ export function createFinanceStore() {
             possibleDuplicateCount: result.possibleDuplicateCount,
           })]
         } catch (cause) {
+          if (stale) return
           const alreadyImported = cause instanceof AlreadyImportedError
           falhasDeImportacao.push({
             id: nanoid(),
@@ -214,7 +320,7 @@ export function createFinanceStore() {
       }
       await loadData()
     } finally {
-      loading = false
+      finish()
     }
   }
 
@@ -223,7 +329,7 @@ export function createFinanceStore() {
     loading = true
     error = null
     try {
-      await deleteFile(id)
+      await write(() => deleteFile(id))
       arquivos = arquivos.filter(file => file.id !== id)
       await loadData()
       return true
@@ -231,7 +337,7 @@ export function createFinanceStore() {
       error = `Não foi possível remover o arquivo. ${errorMessage(cause)}`
       return false
     } finally {
-      loading = false
+      finish()
     }
   }
 
@@ -240,7 +346,10 @@ export function createFinanceStore() {
     loading = true
     error = null
     try {
-      await dbClearAll()
+      generation = await write(async () => {
+        await dbClearAll()
+        return renewGeneration()
+      }, true)
       classifications = emptyClassifications()
       rawTransactions = []
       arquivos = []
@@ -251,16 +360,18 @@ export function createFinanceStore() {
       error = `Não foi possível limpar a base local. ${errorMessage(cause)}`
       return false
     } finally {
-      loading = false
+      finish()
     }
   }
 
   void loadData().finally(() => {
     initialLoading = false
-    loading = false
+    finish()
   })
 
   return {
+    watchGeneration,
+    get stale() { return stale },
     get transacoes() { return transacoes },
     get transactions() { return transactions },
     get classifications() { return classifications },
@@ -272,6 +383,9 @@ export function createFinanceStore() {
     get initialLoading() { return initialLoading },
     get dataError() { return dataError },
     get error() { return error },
+    exportBackup: () => exclusive(() => exportBackup(assertCurrent)),
+    inspectBackup,
+    restoreBackup,
     processUpload,
     removeFile,
     clearAll,

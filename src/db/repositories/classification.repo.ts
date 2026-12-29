@@ -13,6 +13,7 @@ const prefixes = {
   transaction: 'classification:v1:transaction:',
   counterparty: 'classification:v1:counterparty:',
 }
+export { prefixes as classificationPrefixes }
 const groupScope = 'cp:'
 
 function classificationSettings() {

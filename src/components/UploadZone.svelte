@@ -1,4 +1,5 @@
 <script lang="ts">
+  import BackupLocal from './BackupLocal.svelte'
   import type { ArquivoView } from '../stores/financeStore.svelte'
 
   interface Props {
@@ -139,6 +140,8 @@
           </div>
         {/if}
       </div>
+
+      <BackupLocal />
 
       {#if falhas.length > 0}
         <div class="panel files-panel import-feedback" aria-live="polite">
