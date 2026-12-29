@@ -54,7 +54,7 @@ export { deleteFile as deleteFileById };
  */
 export async function deleteFile(fileId: string): Promise<void> {
   await db.transaction('rw', [db.files, db.transactions, db.settings], async () => {
-    await db.files.delete(fileId);
     await deleteTransactionsByFileId(fileId);
+    await db.files.delete(fileId);
   });
 }

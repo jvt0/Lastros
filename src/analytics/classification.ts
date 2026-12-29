@@ -98,9 +98,20 @@ export function inheritedRule(tx: Transaction, defaults?: ClassificationRule): C
   }
 }
 
+// Uma exceção permanece na ocorrência em que foi criada. As exceções
+// simultâneas de um pagamento confirmado são iguais, validadas no ledger.
+export function individualRule(tx: Transaction, index: ClassificationIndex) {
+  const rule = index.transactions.get(tx.id)
+  if (rule || !tx.confirmedFiles || !index.transactions.size) return rule
+  for (const origin of tx.origins ?? []) {
+    const inherited = index.transactions.get(origin.id)
+    if (inherited) return inherited
+  }
+}
+
 // Projeção para leitura. As linhas originais e as chaves de deduplicação permanecem intactas.
 export function classifyTransaction(tx: Transaction, index: ClassificationIndex): Transaction {
-  const edit = index.transactions.get(tx.id)
+  const edit = individualRule(tx, index)
   const group = index.counterparties.size ? groupRule(tx, index) : undefined
   if (!edit && !group) return tx
   // Regras persistidas já foram normalizadas. Evite reconstruir as etiquetas

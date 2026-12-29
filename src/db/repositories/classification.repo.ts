@@ -6,6 +6,7 @@ import {
   type ClassificationRule,
   type ClassificationTarget,
 } from '../../analytics/classification'
+import type { AppSetting, ImportedFile, Transaction } from '../../domain/types'
 import { db } from '../db'
 
 // Uma chave por alvo permite editar pessoas e lançamentos distintos em abas concorrentes.
@@ -21,8 +22,13 @@ function classificationSettings() {
 }
 
 export async function readClassifications(): Promise<ClassificationIndex> {
+  return classificationIndex(await classificationSettings().toArray())
+}
+
+export function classificationIndex(settings: AppSetting[]) {
   const index = emptyClassifications()
-  for (const { key, value } of await classificationSettings().toArray()) {
+  for (const { key, value } of settings) {
+    if (!key.startsWith(prefixes.transaction) && !key.startsWith(prefixes.counterparty)) continue
     const rule = normalizeRule(value as ClassificationRule)
     if (key.startsWith(prefixes.transaction)) {
       index.transactions.set(key.slice(prefixes.transaction.length), rule)
@@ -31,6 +37,32 @@ export async function readClassifications(): Promise<ClassificationIndex> {
     }
   }
   return index
+}
+
+// Conferir o pagamento inteiro, inclusive quando a exceção pertence a uma
+// linha diferente da exibida. Executar na mesma transação de saveClassification.
+export async function classificationTargetCurrent(context: {
+  rows: Transaction[]
+  origins: Pick<ImportedFile, 'id' | 'hash' | 'scopeId'>[]
+  group: string | null
+  standard: ClassificationRule | undefined
+  editedIds: string[]
+}) {
+  const { rows, origins, group, standard, editedIds } = context
+  const edited = new Set(editedIds)
+  const others = rows.filter(tx => !edited.has(tx.id))
+  const [stored, files, defaults, extra] = await Promise.all([
+    db.transactions.bulkGet(rows.map(tx => tx.id)),
+    db.files.bulkGet(origins.map(file => file.id)),
+    group ? db.settings.get(prefixes.counterparty + group) : undefined,
+    db.settings.bulkGet(others.map(tx => prefixes.transaction + tx.id)),
+  ])
+  // As chaves editadas aceitam uma gravação equivalente em saveClassification.
+  // Uma exceção nova em outra chave do mesmo pagamento exige recarga.
+  return !extra.some(Boolean) && files.length === rows.length
+    && files.every((file, i) => file && file.scopeId === origins[i].scopeId && file.hash === origins[i].hash)
+    && JSON.stringify(stored) === JSON.stringify(rows)
+    && JSON.stringify(defaults && normalizeRule(defaults.value as ClassificationRule)) === JSON.stringify(standard)
 }
 
 export async function saveClassification(
@@ -68,7 +100,7 @@ export async function saveClassification(
 
 // Executar na transação de remoção do extrato, depois de excluir os lançamentos.
 // Consultar apenas chaves e índices evita reler descrições e linhas brutas dos CSVs.
-export async function removeOrphanClassifications(): Promise<void> {
+export async function removeOrphanClassifications(surviving?: Transaction[]): Promise<void> {
   const keys = await classificationSettings().primaryKeys()
   if (!keys.length) return
 
@@ -83,5 +115,11 @@ export async function removeOrphanClassifications(): Promise<void> {
   const obsolete = new Set(keys)
   for (const id of remainingIds) obsolete.delete(prefixes.transaction + id)
   for (const name of remainingNames) obsolete.delete(groupPrefix + name)
+  for (const row of surviving ?? []) {
+    for (const origin of row.origins ?? []) {
+      const group = classificationGroup(origin)
+      if (group) obsolete.delete(prefixes.counterparty + group)
+    }
+  }
   if (obsolete.size) await db.settings.bulkDelete([...obsolete])
 }

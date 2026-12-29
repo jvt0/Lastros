@@ -35,21 +35,23 @@
   // ── Handlers UploadZone → store ───────────────────────────────
   const hasRules = $derived(financeStore.classifications.transactions.size + financeStore.classifications.counterparties.size > 0)
 
+  const hasDecisions = $derived(financeStore.suspendedPairs > 0 || financeStore.overlapHistory.length > 0)
+
   async function handleRemove(id: string) {
-    if (hasRules && !window.confirm('Remover este extrato? Os ajustes dos lançamentos removidos e os padrões das pessoas sem outros lançamentos serão apagados.')) return
+    if ((hasRules || hasDecisions) && !window.confirm('Remover este extrato? Movimentações presentes em outros extratos serão mantidas. Ajustes e decisões sem vínculos serão apagados.')) return
     if (await financeStore.removeFile(id)) showToast('Arquivo removido')
   }
 
   async function handleClearAll() {
     if (financeStore.hasCatalog) {
-      if (!window.confirm('Apagar todos os extratos, classificações, instituições e contas deste navegador?')) return
-    } else if (hasRules && !window.confirm('Remover todos os extratos e apagar as classificações salvas neste navegador?')) return
+      if (!window.confirm('Apagar todos os extratos, decisões, classificações, instituições e contas deste navegador?')) return
+    } else if ((hasRules || hasDecisions) && !window.confirm('Remover todos os extratos e apagar as decisões e classificações deste navegador?')) return
     if (await financeStore.clearAll()) showToast('Base local removida')
   }
 
-  function handleExportCsv() {
+  async function handleExportCsv() {
     try {
-      const exported = exportLocalBackup(financeStore.transactions)
+      const exported = exportLocalBackup(await financeStore.transactionsForCsv())
       if (exported > 0) {
         showToast(`${exported.toLocaleString('pt-BR')} transações exportadas em CSV`)
       }
@@ -63,7 +65,7 @@
   {totalTransacoes}
   totalArquivos={financeStore.arquivos.length}
   showStatus={!financeStore.stale && !financeStore.initialLoading && !financeStore.dataError}
-  canExport={!financeStore.stale && !financeStore.dataError && financeStore.transactions.length > 0}
+  canExport={!financeStore.loading && !financeStore.stale && !financeStore.dataError && financeStore.transactions.length > 0}
   onexport={handleExportCsv}
 />
 
@@ -72,6 +74,27 @@
 
   {#if !financeStore.stale && financeStore.dataError}
     <div class="feedback-error" role="alert">{financeStore.dataError}</div>
+  {/if}
+  {#if !financeStore.stale && !financeStore.dataError && financeStore.suspendedPairs}
+    <div class="feedback-error" role="alert">
+      Há horários ou saldos incompatíveis em sobreposições anteriores.
+      Pares suspensos e contados separadamente — {financeStore.suspendedPairs}.
+      Desfaça essas uniões para retomar a revisão e gerar um backup.
+      <button type="button" disabled={financeStore.loading} onclick={() => {
+        if (window.confirm('Desfazer as uniões suspensas e manter os lançamentos separados?'))
+          void financeStore.undoConflicts()
+      }}>Desfazer uniões incompatíveis</button>
+    </div>
+  {/if}
+  {#if !financeStore.stale && !financeStore.dataError && financeStore.ownershipConflict}
+    <div class="feedback-error" role="alert">
+      Os extratos divergem sobre a titularidade. Cada movimentação conta uma vez.
+      Usamos a origem principal do ID bancário ou, sem ID, a primeira linha por chave.
+      Transferências próprias ficam fora dos totais de terceiros.
+      {#if financeStore.manualOwnershipConflict}
+        Confira as decisões anteriores em Importar.
+      {/if}
+    </div>
   {/if}
   {#if !financeStore.stale && financeStore.error}
     <div class="feedback-error" role="alert">{financeStore.error}</div>
@@ -92,6 +115,7 @@
             entradas={summary.incoming}
             saidas={summary.outgoing}
             arquivos={financeStore.arquivos.length}
+            pendingReview={financeStore.overlaps.length > 0}
             firstDate={analyticsSummary.firstDate}
             lastDate={analyticsSummary.lastDate}
           />
@@ -121,6 +145,7 @@
         falhas={financeStore.falhasDeImportacao}
         loading={financeStore.loading}
         onfiles={financeStore.processUpload}
+        onreview={showToast}
       />
     {/if}
   {/if}

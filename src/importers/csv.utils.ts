@@ -107,12 +107,25 @@ export function formatCsvIssues(errors: readonly CsvIssue[]) {
   return errors.map(e => e.line ? `Linha ${e.line} — ${e.message}` : e.message).join('\n')
 }
 
+// Registre apenas um horário explicitamente informado, sem deduzi-lo da data
+// ou da descrição. A linha bruta inclui as aspas e eventuais quebras internas.
+export function bankRowMetadata(row: Record<string, string>, record: CsvRecord, fileName?: string) {
+  const time = row.hora === undefined ? row.horario : row.horario === undefined ? row.hora : undefined
+  return {
+    linhaOriginal: record.raw,
+    indexNoArquivo: String(record.line),
+    arquivoFonte: fileName ?? '',
+    ...(time ? { horario: time } : {}),
+  }
+}
+
 /** Consome exatamente os registros e erros da inspeção, sem reinterpretar o texto. */
 export function parseBankCsv<T>(
   csv: CsvInspection,
   requiredHeaders: readonly string[],
   layout: { dateColumn: string; decimalSeparator: ',' | '.' },
-  parseRow: (cells: Record<string, string>, line: number, fields: Omit<ReturnType<typeof parseBankFields>, 'amountInUnits'>) => T,
+  parseRow: (cells: Record<string, string>, line: number,
+    fields: Omit<ReturnType<typeof parseBankFields>, 'amountInUnits'>, record: CsvRecord) => T,
 ): T[] {
   const transactions: T[] = []
   const headers = csv.headers.map(normalizeFingerprintText)
@@ -129,14 +142,15 @@ export function parseBankCsv<T>(
     amountColumn: 'valor', decimalSeparator: layout.decimalSeparator, negativeMeansOutflow: true,
     thousandsSeparator: layout.decimalSeparator === ',' ? '.' : null,
   })
-  for (const { cells, line } of csv.rows) {
+  for (const record of csv.rows) {
+    const { cells, line } = record
     if (cells.every(cell => cell === '')) continue
     try {
       const row = Object.fromEntries(headers.map((header, index) => [header, cells[index]]))
       const { amountInUnits, ...fields } = parseBankFields(row[layout.dateColumn], row.valor, layout.decimalSeparator)
       check({ amountInUnits, direction: fields.direction }, column => row[column],
         (code, message, column) => errors.push({ code, line, column, message }))
-      transactions.push(parseRow(row, line, fields))
+      transactions.push(parseRow(row, line, fields, record))
     } catch (error) {
       errors.push({ code: 'native', line, message: error instanceof Error ? error.message : String(error) })
     }

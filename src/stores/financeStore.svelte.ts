@@ -1,6 +1,12 @@
 import { indexFileScopes, UNSCOPED } from '../domain/scope'
 import { fileHash } from '../utils/fileHash'
 import { readCatalog } from '../db/repositories/accounts.repo'
+import type { BackupData } from '../backup/format'
+import { localDecisions, readLocalData } from '../db/repositories/local.repo'
+import { readDecisions, saveDecisions } from '../db/repositories/overlap.repo'
+import { attachOrigins, buildLedger, localLedger, occurrences, type Decision } from '../overlap/ledger'
+import { reviewGroups, samePreview, type ReviewGroup, type HistoryGroup } from '../overlap/review'
+import type { Match } from '../overlap/detection'
 import { liveQuery } from 'dexie'
 import { readGeneration, renewGeneration } from '../db/generation'
 import { nanoid } from 'nanoid'
@@ -12,9 +18,9 @@ import { formatCsvIssues } from '../importers/csv.utils'
 import { identifyFormat } from '../importers/detector'
 import { clearAll as dbClearAll } from '../db/repositories/transactions.repo'
 import { deleteFile } from '../db/repositories/files.repo'
-import { readClassifications, saveClassification } from '../db/repositories/classification.repo'
+import { classificationIndex, classificationTargetCurrent, readClassifications, saveClassification } from '../db/repositories/classification.repo'
 import {
-  classifyTransaction, emptyClassifications, classificationGroup, inheritedRule, normalizeRule,
+  classifyTransaction, emptyClassifications, classificationGroup, individualRule, inheritedRule, normalizeRule,
   type ClassificationTarget, type ClassificationRule,
 } from '../analytics/classification'
 import { exportBackup, prepareRestore, type PendingRestore } from '../db/repositories/backup.repo'
@@ -38,6 +44,7 @@ export interface ArquivoView {
   id: string
   nome: string
   meta: string
+  resumo?: string
   status: 'ok' | 'warn' | 'err'
 }
 
@@ -71,7 +78,14 @@ function fileToView(file: ImportedFile, accountNames?: ReadonlyMap<string, strin
   const duplicates = `${ignoredRowCount} ${ignoredRowCount === 1 ? 'duplicata ignorada' : 'duplicatas ignoradas'}`
   const possibleDuplicates = possibleDuplicateCount === undefined ? '' :
     ` · ${possibleDuplicateCount} ${possibleDuplicateCount === 1 ? 'possível duplicata preservada' : 'possíveis duplicatas preservadas'}`
+  const linked = file.linkedRowCount ?? 0
+  const traced = linked === 1 ? '1 linha vinculada' : `${linked} linhas vinculadas`
+  const history = [accepted]
+  if (linked) history.push(traced)
+  if (ignoredRowCount && !linked) history.push(duplicates)
+  if (possibleDuplicateCount) history.push(possibleDuplicateCount === 1 ? '1 coincidência' : `${possibleDuplicateCount} coincidências`)
   return {
+    resumo: `${source} · ${lines} · Na importação, ${history.join(' · ')}`,
     id: file.id,
     nome: file.name,
     meta: `${source} · ${lines} · ${accepted} · ${duplicates}${possibleDuplicates}`,
@@ -88,9 +102,15 @@ export function createFinanceStore() {
   let catalogSnapshot = $state.raw<Awaited<ReturnType<typeof readCatalog>>>()
   let rawTransactions = $state.raw<Transaction[]>([])
   let classifications = $state.raw(emptyClassifications())
+  let sources = $state.raw<ImportedFile[]>([])
+  let decisions = $state.raw<Decision[]>([])
+  let names = $state.raw(new Map<string, string>())
+  const ledger = $derived(localLedger(rawTransactions, sources, decisions, classifications))
+  const review = $derived(reviewGroups(rawTransactions, sources, decisions, classifications, names, ledger))
+  const financial = $derived(ledger.projected)
   const transactions = $derived(classifications.transactions.size || classifications.counterparties.size
-    ? rawTransactions.map(tx => classifyTransaction(tx, classifications))
-    : rawTransactions)
+    ? financial.map(tx => classifyTransaction(tx, classifications))
+    : financial)
   const transacoes = $derived(transactions.map(txToView))
   let arquivos = $state<ArquivoView[]>([])
   let falhasDeImportacao = $state<ArquivoView[]>([])
@@ -164,31 +184,47 @@ export function createFinanceStore() {
     }
   }
 
+  function display(data: BackupData) {
+    const { transactions: txs, files, institutions: banks, accounts } = data
+    const catalog = { institutions: banks, accounts }
+    const rules = classificationIndex(data.settings)
+    const saved = localDecisions(data)
+    const incompatibleCount = txs.filter(tx => !hasCompatibleAmount(tx)).length
+    catalogSnapshot = catalog
+    fileScopes = indexFileScopes(files)
+    const institutions = new Map(catalog.institutions.map(item => [item.id, item.name]))
+    const accountNames = new Map(catalog.accounts.map(item =>
+      [item.id, [institutions.get(item.institutionId), item.name].filter(Boolean).join(' · ')]))
+    names = accountNames
+    sources = files
+    arquivos = files.map(file => fileToView(file, accountNames))
+    if (incompatibleCount > 0) {
+      decisions = []
+      classifications = emptyClassifications()
+      rawTransactions = []
+      dataError = `A base contém ${incompatibleCount} lançamento(s) com formato monetário incompatível. Os saldos e lançamentos estão indisponíveis. Os dados continuam armazenados.`
+      return
+    }
+    rawTransactions = attachOrigins(txs, files)
+    decisions = saved
+    classifications = rules
+    // Valide também a projeção dentro do tratamento de erro de leitura.
+    void financial
+    dataError = null
+  }
+
   async function loadData(): Promise<void> {
     try {
-      const [txs, files, rules, current, catalog] = await db.transaction('r', [db.transactions, db.files, db.settings, db.accounts, db.institutions], () =>
-        Promise.all([db.transactions.toArray(), db.files.toArray(), readClassifications(), readGeneration(), readCatalog()])
-      )
-      if (initialLoading) generation = current
-      else assertGeneration(current)
-      const incompatibleCount = txs.filter(tx => !hasCompatibleAmount(tx)).length
-      catalogSnapshot = catalog
-      fileScopes = indexFileScopes(files)
-      const institutions = new Map(catalog.institutions.map(item => [item.id, item.name]))
-      const accountNames = new Map(catalog.accounts.map(item =>
-        [item.id, [institutions.get(item.institutionId), item.name].filter(Boolean).join(' · ')]))
-      arquivos = files.map(file => fileToView(file, accountNames))
-      if (incompatibleCount > 0) {
-        classifications = emptyClassifications()
-        rawTransactions = []
-        dataError = `A base contém ${incompatibleCount} lançamento(s) com formato monetário incompatível. Os saldos e lançamentos estão indisponíveis. Os dados continuam armazenados.`
-        return
-      }
-      const ordered = txs.sort((a, b) => b.dateTs - a.dateTs)
-      rawTransactions = ordered
-      classifications = rules
-      dataError = null
+      const data = await db.transaction('rw', db.tables, async () => {
+        const current = await readGeneration()
+        if (initialLoading) generation = current
+        else assertGeneration(current)
+        return readLocalData()
+      })
+      display(data)
     } catch (cause) {
+      decisions = []
+      rawTransactions = []
       // Uma falha inicial não deve impedir a recuperação por backup se
       // ainda for possível identificar a base. Nenhuma linha foi exibida.
       if (initialLoading && generation === undefined)
@@ -197,36 +233,75 @@ export function createFinanceStore() {
     }
   }
 
+  // Só a ocorrência principal de cada ID é persistida em transactions.
+  // Reexportações automáticas não mudam por si só o alvo da edição.
+  function individualContext(tx: Transaction) {
+    const rows = ledger.members(tx.id).map(({ origins, ...row }) => row)
+    const files = new Set(rows.map(row => row.fileId))
+    const owners = rows.filter(row => classifications.transactions.has(row.id))
+    const group = classificationGroup(tx)
+    return {
+      generation, id: tx.id, rows,
+      origins: sources.filter(f => files.has(f.id)).map(({ id, hash, scopeId }) => ({ id, hash, scopeId })),
+      group, standard: group ? classifications.counterparties.get(group) : undefined,
+      editedIds: owners.length ? owners.map(row => row.id) : [tx.id],
+    }
+  }
+
+  // A aba pode reler a base entre abrir e salvar. A regra original identifica
+  // o rascunho sem acrescentar campos à classificação nem reter editores fechados.
+  const drafts = new WeakMap<ClassificationRule, string>()
+
   function classificationDraft(target: ClassificationTarget) {
     if (target.kind === 'counterparty') {
       return { rule: classifications.counterparties.get(target.id) ?? {}, inherited: {} as ClassificationRule, group: undefined }
     }
-    const tx = rawTransactions.find(row => row.id === target.id)
+    const tx = financial.find(row => row.id === target.id)
     if (!tx) throw new Error('Lançamento indisponível.')
-    const id = classificationGroup(tx)
+    const context = individualContext(tx)
+    const id = context.group
     const group = id ? {
       target: { kind: 'counterparty', id } as const,
-      count: rawTransactions.reduce((n, row) => n + Number(classificationGroup(row) === id), 0),
+      count: financial.reduce((n, row) => n + Number(classificationGroup(row) === id), 0),
     } : undefined
-    return {
-      rule: classifications.transactions.get(tx.id) ?? {},
-      inherited: inheritedRule(tx, id ? classifications.counterparties.get(id) : undefined),
-      group,
-    }
+    const rule = { ...individualRule(tx, classifications) }
+    drafts.set(rule, JSON.stringify(context))
+    return { rule, inherited: inheritedRule(tx, context.standard), group }
   }
 
   async function updateClassification(target: ClassificationTarget, rule: ClassificationRule, original?: ClassificationRule) {
     if (loading || dataError) throw new Error('Aguarde a leitura da base local.')
     const clean = normalizeRule(rule)
     const field = target.kind === 'transaction' ? 'transactions' : 'counterparties'
-    const expected = original ?? classifications[field].get(target.id) ?? {}
     loading = true
     try {
-      await write(() => saveClassification(target, clean, expected))
+      let edited = [target]
+      await write(async () => {
+        const saved = await readDecisions()
+        if (target.kind === 'transaction') {
+          const tx = ledger.payment(target.id)
+          if (!tx || tx.id !== target.id) rejectStaleView()
+          const context = individualContext(tx)
+          const draft = original && drafts.get(original)
+          const ids = new Set(context.rows.map(row => row.id))
+          const merges = (list: Decision[]) => list.flatMap(d => d.action === 'merge'
+            ? d.pairs.filter(([a, b]) => ids.has(a) || ids.has(b)) : [])
+          if ((draft && draft !== JSON.stringify(context))
+            || JSON.stringify(merges(saved)) !== JSON.stringify(merges(decisions))
+            || !await classificationTargetCurrent(context)) rejectStaleView()
+          edited = context.editedIds.map(id => ({ kind: 'transaction', id }))
+        } else if (JSON.stringify(saved) !== JSON.stringify(decisions)) {
+          rejectStaleView()
+        }
+        const expected = original ?? classifications[field].get(edited[0].id) ?? {}
+        for (const item of edited) await saveClassification(item, clean, expected)
+      })
       // Só refletir a mudança depois do commit, sem reler todos os extratos.
       const rules = new Map(classifications[field])
-      if (Object.keys(clean).length) rules.set(target.id, clean)
-      else rules.delete(target.id)
+      for (const item of edited) {
+        if (Object.keys(clean).length) rules.set(item.id, clean)
+        else rules.delete(item.id)
+      }
       classifications = { ...classifications, [field]: rules }
     } finally {
       finish()
@@ -241,6 +316,58 @@ export function createFinanceStore() {
     } finally {
       finish()
     }
+  }
+
+  // A prévia de revisão inclui o contexto sequencial. Um terceiro arquivo
+  // pode mudar a ambiguidade sem alterar nenhuma das duas linhas exibidas.
+  async function changeReview(next: Decision[]) {
+    return exclusive(async () => {
+      await write(async () => {
+        const [stored, files, rules, catalog, saved] = await Promise.all([
+          db.transactions.toArray(), db.files.toArray(), readClassifications(), readCatalog(), readDecisions(),
+        ])
+        const rows = attachOrigins(stored, files)
+        const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+        const sameRules = (a: Map<string, ClassificationRule>, b: Map<string, ClassificationRule>) =>
+          a.size === b.size && [...a].every(([key, rule]) => same(rule, b.get(key)))
+        if (!same(files, sources) || !same(catalog, catalogSnapshot) || !same(saved, decisions)
+          || !sameRules(rules.transactions, classifications.transactions)
+          || !sameRules(rules.counterparties, classifications.counterparties)
+          || rows.length !== rawTransactions.length || rows.some((row, i) => !same(row, rawTransactions[i])))
+          rejectStaleView()
+        buildLedger(rows, files, next, rules)
+        await saveDecisions(next)
+      })
+      decisions = next
+    })
+  }
+
+  async function undoConflicts() {
+    if (!ledger.recovery) return
+    error = null
+    try {
+      await changeReview(ledger.recovery.next)
+    } catch (cause) {
+      error = errorMessage(cause)
+    }
+  }
+
+  async function reviewOverlap(group: ReviewGroup, action: Decision['action'], pair?: Match) {
+    const current = review.pending.find(g => g.pairs.length === group.pairs.length &&
+      g.pairs.every((candidate, i) => samePreview(candidate, group.pairs[i])))
+    if (ledger.recovery || dataError || !current || (pair && !current.pairs.some(p => p.left === pair.left && p.right === pair.right)))
+      throw new Error('Sugestão desatualizada. Abra a revisão novamente.')
+    if (action === 'merge' && current.conflict) throw new Error(current.conflict)
+    const decision: Decision = {
+      id: nanoid(), action,
+      pairs: (pair ? [pair] : group.pairs).map(({ left, right }) => [left.id, right.id, left.fileId, right.fileId]),
+    }
+    await changeReview([...decisions, decision])
+  }
+
+  async function undoOverlap(group: HistoryGroup) {
+    if (ledger.recovery || dataError || !review.history.some(d => d.id === group.id)) throw new Error('Decisão desatualizada. Abra a revisão novamente.')
+    await changeReview(decisions.filter(d => d.id !== group.id))
   }
 
   function inspectBackup(file: File) {
@@ -303,7 +430,7 @@ export function createFinanceStore() {
             expectedGeneration: generation,
             transactions,
             options: { dateFormat: 'dd/MM/yyyy' },
-          }))
+          }), true)
           // O resultado pode ser exibido mesmo se a releitura da base falhar.
           arquivos = [...arquivos, fileToView({
             ...importedFile,
@@ -336,7 +463,8 @@ export function createFinanceStore() {
   async function assertFileCurrent(fileId: string) {
     const file = await db.files.get(fileId)
     const shown = arquivos.find(item => item.id === fileId)
-    if (!file || !shown || file.name !== shown.nome || file.scopeId !== fileScopes.get(fileId))
+    if (!file || !shown || file.name !== shown.nome || file.scopeId !== fileScopes.get(fileId)
+      || JSON.stringify(file) !== JSON.stringify(sources.find(row => row.id === fileId)))
       rejectStaleView()
     if (file.scopeId === UNSCOPED) return
 
@@ -352,6 +480,7 @@ export function createFinanceStore() {
   // Executar dentro de write(), sem reler os lançamentos dos CSVs.
   async function assertDeletionCurrent(fileId?: string) {
     const [ids, current] = await Promise.all([db.files.toCollection().primaryKeys(), readClassifications()])
+    if (JSON.stringify(await readDecisions()) !== JSON.stringify(decisions)) rejectStaleView()
     const persisted = new Set(ids)
     const sameTransaction = (id: string) =>
       JSON.stringify(current.transactions.get(id)) === JSON.stringify(classifications.transactions.get(id))
@@ -372,20 +501,30 @@ export function createFinanceStore() {
     if (dataError && (current.transactions.size || current.counterparties.size)) rejectStaleView()
 
     const groups = new Set<string>()
+    const { root } = ledger
+    const affected = new Set<string>()
     for (const tx of rawTransactions) {
-      if (tx.fileId !== fileId) continue
+      if (occurrences(tx).some(row => row.fileId === fileId)) affected.add(root(tx.id))
+    }
+    for (const tx of rawTransactions) {
+      if (!affected.has(root(tx.id))) continue
       if (!sameTransaction(tx.id)) rejectStaleView()
-      const group = classificationGroup(tx)
-      if (group) groups.add(group)
+      for (const origin of occurrences(tx)) {
+        if (!persisted.has(origin.fileId)) rejectStaleView()
+        const group = classificationGroup(origin)
+        if (group) groups.add(group)
+      }
     }
     for (const group of groups) if (!sameGroup(group)) rejectStaleView()
 
     // Outra aba pode ter removido o último extrato que preservaria um padrão compartilhado.
     if (current.counterparties.size && arquivos.some(file => !persisted.has(file.id))) {
       for (const tx of rawTransactions) {
-        if (persisted.has(tx.fileId)) continue
-        const group = classificationGroup(tx)
-        if (group && groups.has(group) && current.counterparties.has(group)) rejectStaleView()
+        for (const origin of occurrences(tx)) {
+          if (persisted.has(origin.fileId)) continue
+          const group = classificationGroup(origin)
+          if (group && groups.has(group) && current.counterparties.has(group)) rejectStaleView()
+        }
       }
     }
   }
@@ -421,6 +560,8 @@ export function createFinanceStore() {
         return renewGeneration()
       }, true)
       classifications = emptyClassifications()
+      decisions = []
+      sources = []
       rawTransactions = []
       arquivos = []
       fileScopes = indexFileScopes([])
@@ -443,12 +584,20 @@ export function createFinanceStore() {
 
   return {
     watchGeneration,
+    get overlaps() { return ledger.recovery ? [] : review.pending },
+    get overlapHistory() { return ledger.recovery ? [] : review.history },
+    get suspendedPairs() { return ledger.recovery?.count ?? 0 },
+    undoConflicts,
+    reviewOverlap,
+    undoOverlap,
     get stale() { return stale },
     get transacoes() { return transacoes },
     get transactions() { return transactions },
     get hasCatalog() { return !!catalogSnapshot?.institutions.length || !!catalogSnapshot?.accounts.length },
     get fileScopes() { return fileScopes },
     get classifications() { return classifications },
+    get ownershipConflict() { return ledger.ownershipConflict },
+    get manualOwnershipConflict() { return !ledger.recovery && ledger.manualOwnershipConflict },
     classificationDraft,
     updateClassification,
     get arquivos() { return arquivos },
@@ -457,7 +606,12 @@ export function createFinanceStore() {
     get initialLoading() { return initialLoading },
     get dataError() { return dataError },
     get error() { return error },
-    exportBackup: () => exclusive(() => exportBackup(assertCurrent)),
+    exportBackup: () => exclusive(() => exportBackup(assertCurrent, display)),
+    transactionsForCsv: () => exclusive(async () => {
+      await loadData()
+      if (dataError) throw new Error(dataError)
+      return transactions
+    }),
     inspectBackup,
     restoreBackup,
     processUpload,

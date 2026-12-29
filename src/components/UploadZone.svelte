@@ -1,5 +1,6 @@
 <script lang="ts">
   import BackupLocal from './BackupLocal.svelte'
+  import RevisaoExtratos from './RevisaoExtratos.svelte'
   import type { ArquivoView } from '../stores/financeStore.svelte'
 
   interface Props {
@@ -10,9 +11,10 @@
     onremove:   (id: string) => void
     onclearall: () => void
     onfiles:    (files: FileList) => void
+    onreview:   (message: string) => void
   }
 
-  const { arquivos, hasCatalog, falhas, loading, onremove, onclearall, onfiles }: Props = $props()
+  const { arquivos, hasCatalog, falhas, loading, onremove, onclearall, onfiles, onreview }: Props = $props()
 
   let dragOver = $state(false)
 
@@ -40,6 +42,8 @@
     <h1 class="page-title">Importar extratos</h1>
     <p class="page-sub">Inter e Nubank · arquivos CSV</p>
   </div>
+
+  <RevisaoExtratos {onreview} />
 
   <div class="two-grid">
     <!-- Coluna esquerda: drop zone + instruções -->
@@ -90,9 +94,9 @@
         <ol class="how-list">
           <li><strong>Selecione ou solte</strong> um ou mais arquivos CSV do Inter ou Nubank.</li>
           <li>O formato é detectado <strong>automaticamente</strong> pelo cabeçalho.</li>
-          <li>Duplicatas confirmadas são ignoradas; possíveis duplicatas são preservadas.</li>
-          <li>Os dados ficam salvos localmente no navegador (IndexedDB).</li>
-          <li>Todas as abas são atualizadas automaticamente.</li>
+          <li>Uma movimentação confirmada em vários extratos conta uma vez. As demais ficam nos totais até sua revisão.</li>
+          <li>Os dados ficam salvos neste navegador.</li>
+          <li>As outras seções do Lastros refletem os dados importados.</li>
         </ol>
       </div>
     </div>
@@ -124,7 +128,7 @@
                   <strong class="file-name" title={arq.nome}>{arq.nome}</strong>
                   <span class="uf-status uf-{arq.status}">{statusLabel[arq.status]}</span>
                 </div>
-                <small class="file-meta">{arq.meta}</small>
+                <small class="file-meta">{arq.resumo ?? arq.meta}</small>
                 <div class="file-actions">
                   <button
                     type="button"
@@ -342,6 +346,7 @@
     color: var(--muted);
     font-size: 12.5px;
     line-height: 1.5;
+    overflow-wrap: anywhere;
   }
 
   .row-errors {

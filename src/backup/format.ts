@@ -6,7 +6,10 @@ import { buildBankFingerprint, buildPossibleDuplicateKey, buildTransactionFinger
 import { normalizeCounterparty } from '../normalization/counterparty'
 import { normalizeDescription } from '../normalization/description'
 import { classificationGroup, normalizeRule, type ClassificationRule } from '../analytics/classification'
-import { classificationPrefixes as prefixes } from '../db/repositories/classification.repo'
+import { sourcePositions } from '../overlap/detection'
+import { attachOrigins, buildLedger, decisionsKey, parseDecisions, sameAmounts } from '../overlap/ledger'
+import { trustedId } from '../normalization/bankId'
+import { classificationIndex, classificationPrefixes as prefixes } from '../db/repositories/classification.repo'
 
 export interface BackupData {
   institutions: Institution[]
@@ -18,7 +21,9 @@ export interface BackupData {
 }
 
 const format = 'lastros-backup'
-const formatVersion = 2
+export function hasOverlapData(data: BackupData) {
+  return data.settings.some(s => s.key === decisionsKey) || data.files.some(f => f.linkedRowCount !== undefined || f.linkedRows !== undefined)
+}
 
 function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
@@ -156,7 +161,9 @@ function validateCatalog(data: BackupData) {
   return accounts
 }
 
-function validateData(data: BackupData, legacy = false) {
+export function validateData(data: BackupData, formatVersion: number) {
+  const legacy = formatVersion === 1
+  const traced = formatVersion === 3
   const tables = ['files', 'transactions', 'templates', 'settings']
   if (!legacy) tables.push('institutions', 'accounts')
   fields(data, tables, 'Conjunto de dados')
@@ -175,6 +182,7 @@ function validateData(data: BackupData, legacy = false) {
   const fileFields = ['id', 'name', 'sourceType', 'hash', 'uploadedAt', 'rowCount', 'validRowCount',
     'ignoredRowCount', 'possibleDuplicateCount', 'templateId', 'notes']
   if (!legacy) fileFields.push('scopeId')
+  if (traced) fileFields.push('linkedRowCount', 'linkedRows')
   for (const f of data.files) {
     fields(f, fileFields, 'Extrato')
     check(typeof f.hash === 'string' && /^[0-9a-f]{64}$/.test(f.hash), 'Hash SHA-256 do extrato inválido.')
@@ -187,6 +195,7 @@ function validateData(data: BackupData, legacy = false) {
     check(text(f.id) && !files.has(f.id) && text(f.name) && timestamp(f.uploadedAt)
       && ['generic', 'inter', 'nubank'].includes(f.sourceType)
       && [f.rowCount, f.validRowCount, f.ignoredRowCount].every(count)
+      && (f.linkedRowCount === undefined || (count(f.linkedRowCount) && f.linkedRowCount <= f.ignoredRowCount))
       && f.rowCount === f.validRowCount + f.ignoredRowCount
       && (f.possibleDuplicateCount === undefined || (count(f.possibleDuplicateCount) && f.possibleDuplicateCount <= f.validRowCount))
       && (f.templateId === undefined || templates.has(f.templateId))
@@ -197,6 +206,33 @@ function validateData(data: BackupData, legacy = false) {
   const groups = new Set<string>()
   let first = ''
   let last = ''
+  const byId = new Map<string, Transaction>()
+  const positions = new Set<string>()
+  const bankRows = new Map<string, number>()
+  function recordOrigin(tx: Transaction) {
+    counts.set(tx.fileId, (counts.get(tx.fileId) ?? 0) + 1)
+    const group = classificationGroup(tx)
+    if (group) groups.add(group)
+    if (traced) {
+      const { index, row, ordinal } = sourcePositions(tx)
+      check(tx.raw?.indexNoArquivo === undefined || index !== undefined, 'Índice de linha inválido no extrato.')
+      // Os parsers nativos usam row-N como linha física. Um ID genérico
+      // ou histórico pode ser opaco, mesmo quando contém apenas dígitos.
+      const nativeRow = tx.source === 'generic' ? undefined : row
+      check(index === undefined || nativeRow === undefined || index === nativeRow,
+        'Linha de origem incompatível com o índice no extrato.')
+      const key = JSON.stringify([tx.fileId, index ?? nativeRow ?? tx.sourceRowId])
+      check(!positions.has(key), 'Linha vinculada mais de uma vez no extrato.')
+      positions.add(key)
+      // Sem linha física, o motor estruturado registra a ordem recebida.
+      // A primeira transação não é necessariamente a primeira linha do CSV.
+      if (tx.raw?.ordemImportacao !== undefined) {
+        const orderKey = JSON.stringify([tx.fileId, 'ordem', ordinal])
+        check(ordinal !== undefined && !positions.has(orderKey), 'Ordem de importação inválida ou repetida no extrato.')
+        positions.add(orderKey)
+      }
+    }
+  }
   for (const tx of data.transactions) {
     fields(tx, transactionFields, 'Lançamento')
     unique(ids, tx.id)
@@ -204,16 +240,40 @@ function validateData(data: BackupData, legacy = false) {
     validateTransaction(tx, file)
     if (!legacy && file?.sourceType === 'generic' && tx.bankTransactionId)
       validateStoredBankScope(file.scopeId, tx.bankTransactionId, accounts)
-    counts.set(tx.fileId, (counts.get(tx.fileId) ?? 0) + 1)
-    const group = classificationGroup(tx)
-    if (group) groups.add(group)
+    recordOrigin(tx)
+    if (tx.bankTransactionId && trustedId(tx.bankTransactionId) === tx.bankTransactionId &&
+      (tx.source !== 'generic' || file?.scopeId)) bankRows.set(tx.fileId, (bankRows.get(tx.fileId) ?? 0) + 1)
+    byId.set(tx.id, tx)
     if (!first || tx.date < first) first = tx.date
     if (tx.date > last) last = tx.date
   }
   for (const f of files.values()) {
-    check((counts.get(f.id) ?? 0) === f.validRowCount, 'Quantidade de lançamentos incompatível com o extrato.')
+    if (f.linkedRows !== undefined) {
+      check(Array.isArray(f.linkedRows) && f.linkedRows.length && f.linkedRows.length <= (f.linkedRowCount ?? 0),
+        'Contagem de vínculos inválida.')
+      const linked = new Set<string>()
+      for (const origin of f.linkedRows) {
+        fields(origin, transactionFields, 'Origem')
+        validateTransaction(origin, f)
+        const tx = byId.get(origin.id)
+        check(origin.fileId === f.id && tx && tx.fileId !== f.id && !linked.has(tx.id) && sameAmounts(tx, origin)
+          && files.get(tx.fileId)?.scopeId === f.scopeId && (tx.source !== 'generic' || f.scopeId)
+          && tx.bankTransactionId && trustedId(tx.bankTransactionId) === tx.bankTransactionId,
+          'Origem duplicada ou incompatível com o lançamento.')
+        linked.add(tx.id)
+        recordOrigin(origin)
+      }
+    }
+    const promoted = (f.linkedRowCount ?? 0) - (f.linkedRows?.length ?? 0)
+    check(promoted <= (bankRows.get(f.id) ?? 0), 'Origem promovida sem identificação bancária.')
+    check((counts.get(f.id) ?? 0) === f.validRowCount + (f.linkedRowCount ?? 0), 'Quantidade de lançamentos incompatível com o extrato.')
   }
-  return { files: files.size, transactions: ids.size, first, last, ...validateSettings(data.settings, ids, groups) }
+  const stats = validateSettings(data.settings, ids, groups)
+  const entry = data.settings.find(s => s.key === decisionsKey)
+  check(!entry || traced, 'Decisões incompatíveis com a versão do backup.')
+  const transactions = entry ? buildLedger(attachOrigins(data.transactions, data.files), data.files, parseDecisions(entry.value),
+    classificationIndex(data.settings)).projected.length : ids.size
+  return { files: files.size, transactions, first, last, ...stats }
 }
 
 // Adler-32 sobre o JSON UTF-8 detecta corrupção acidental, sem autenticar a origem.
@@ -228,7 +288,8 @@ function checksum(value: unknown) {
 }
 
 export function encodeBackup(data: BackupData) {
-  validateData(data)
+  const formatVersion = hasOverlapData(data) ? 3 : 2
+  validateData(data, formatVersion)
   const payload = { format, formatVersion, appVersion: version, generatedAt: new Date().toISOString(), data }
   return JSON.stringify({ ...payload, checksum: checksum(payload) })
 }
@@ -241,14 +302,14 @@ export function decodeBackup(json: string) {
     throw new Error('JSON inválido ou corrompido. Selecione um backup do Lastros.')
   }
   check(record(parsed) && parsed.format === format, 'O arquivo não é um backup do Lastros.')
-  check(parsed.formatVersion === 1 || parsed.formatVersion === formatVersion, 'Versão de backup incompatível com este Lastros.')
+  check(parsed.formatVersion === 1 || parsed.formatVersion === 2 || parsed.formatVersion === 3, 'Versão de backup incompatível com este Lastros.')
   fields(parsed, ['format', 'formatVersion', 'appVersion', 'generatedAt', 'data', 'checksum'], 'Backup')
   const { checksum: saved, ...payload } = parsed
   const { generatedAt, appVersion } = payload
   check(typeof generatedAt === 'string' && timestamp(generatedAt) && text(appVersion), 'Metadados de backup inválidos.')
   const data = payload.data as BackupData
   const legacy = parsed.formatVersion === 1
-  const summary = validateData(data, legacy)
+  const summary = validateData(data, parsed.formatVersion)
   check(saved === checksum(payload), 'Backup alterado ou corrompido. Selecione o arquivo original.')
   // Não modificar os dados v1 antes de validar os campos, hashes globais e checksum originais.
   const converted: BackupData = legacy

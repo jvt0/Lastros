@@ -10,22 +10,39 @@ export function evidenceKey(tx: Transaction, scopes?: FileScopes) {
 export function countPossibleDuplicates(
   selection: readonly Transaction[], scopes?: FileScopes, history: readonly Transaction[] = [],
 ) {
-  const groups = new Map<string, { count: number; selected: number; withoutBankId: boolean }>()
-  for (const [rows, selected] of [[selection, true], [history, false]] as const) {
+  type Group = { total: number; unknown: number; members?: Map<string, boolean>; files?: Map<string, number> }
+  const groups = new Map<string, Group>()
+  const selected: [Transaction, Group][] = []
+  for (const [rows, include] of [[selection, true], [history, false]] as const) {
     for (const tx of rows) {
       if (!Number.isSafeInteger(tx.amountInUnits) || tx.amountInUnits <= 0 ||
           tx.currency !== 'BRL' || tx.precision !== 2) continue
       const key = evidenceKey(tx, scopes)
-      const group = groups.get(key) ?? { count: 0, selected: 0, withoutBankId: false }
-      group.count++
-      if (selected) group.selected++
-      group.withoutBankId ||= !tx.bankTransactionId
+      const group: Group = groups.get(key) ?? { total: 0, unknown: 0 }
+      const unknown = !tx.bankTransactionId
+      group.total++
+      if (unknown) group.unknown++
+      if (tx.separateFrom?.length) (group.members ??= new Map()).set(tx.id, unknown)
+      if (tx.confirmedFiles) {
+        const counts = group.files ??= new Map()
+        for (const file of tx.confirmedFiles) counts.set(file, (counts.get(file) ?? 0) + 1)
+      }
+      if (include) selected.push([tx, group])
       groups.set(key, group)
     }
   }
   let count = 0
-  for (const group of groups.values()) {
-    if (group.count > 1 && group.withoutBankId) count += group.selected
+  for (const [tx, group] of selected) {
+    // Dois pagamentos alinhados um a um nos mesmos arquivos conservam
+    // multiplicidade. Outro extrato independente ainda pode gerar um alerta.
+    if (tx.confirmedFiles?.some(file => group.files?.get(file) === group.total)) continue
+    // Compare apenas com os pares ainda em aberto na seleção atual.
+    const unknown = !tx.bankTransactionId
+    let candidates = unknown ? group.total - 1 : group.unknown
+    for (const id of tx.separateFrom ?? []) {
+      if (unknown ? group.members?.has(id) : group.members?.get(id)) candidates--
+    }
+    if (candidates > 0) count++
   }
   return count
 }

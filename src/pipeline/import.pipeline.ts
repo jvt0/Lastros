@@ -11,8 +11,10 @@ import type {
   RawTransactionData,
   Transaction,
 } from '../domain/types';
+import { readImportOrigins } from '../db/repositories/local.repo';
+import { confirmedComponents, consistentEvidence, EvidenceConflict, projectPayment, type Decision } from '../overlap/ledger';
 import { db } from '../db/db';
-import { assertGeneration } from '../db/generation';
+import { assertGeneration, protectOrigins } from '../db/generation';
 import { countPossibleDuplicates } from '../analytics/possibleDuplicates';
 import { indexFileScopes, UNSCOPED, validateBankScope } from '../domain/scope';
 import { checkFileForImport } from '../db/repositories/files.repo';
@@ -20,7 +22,7 @@ import { bulkAddTransactions, findByFingerprints } from '../db/repositories/tran
 import { normalizeDescription } from '../normalization/description';
 import { detectOwnTransfer, normalizeCounterparty } from '../normalization/counterparty';
 import { normalizeTransactionDate, type DateInput } from '../normalization/date';
-import { normalizeBankTransactionId } from '../normalization/bankId';
+import { normalizeBankTransactionId, trustedId } from '../normalization/bankId';
 import { parseBrlAmount, type MonetaryInput } from '../normalization/amount';
 
 export type StructuredImportTransaction = {
@@ -68,14 +70,20 @@ export async function runImportPipeline(input: ImportPipelineInput): Promise<Imp
   const normalizedTransactions = input.transactions.map((transaction, index) => {
     const line = transaction.sourceLine ?? index + 2;
     try {
-      return { transaction: normalizeImportTransaction(transaction, metadata, input.options), line };
+      const normalized = normalizeImportTransaction(transaction, metadata, input.options);
+      if (transaction.sourceLine !== undefined) {
+        normalized.raw = { ...normalized.raw, indexNoArquivo: String(transaction.sourceLine) };
+      } else {
+        normalized.raw = { ...normalized.raw, ordemImportacao: String(index + 1) };
+      }
+      return { transaction: normalized, line };
     } catch (error) {
       throw new Error(`Linha ${line} — ${error instanceof Error ? error.message : String(error)}`);
     }
   });
 
   // A leitura de identidades e a gravação compartilham a mesma transação.
-  return db.transaction('rw', [db.files, db.transactions, db.settings, db.accounts, db.institutions], async () => {
+  return db.transaction('rw', db.tables, async () => {
     await assertGeneration(expectedGeneration);
     const account = await checkFileForImport(metadata);
     if (metadata.sourceType === 'generic') {
@@ -84,17 +92,20 @@ export async function runImportPipeline(input: ImportPipelineInput): Promise<Imp
       }
     }
 
-    const { accepted, duplicateCount } = await deduplicateTransactions(normalizedTransactions);
-    const possibleDuplicateCount = await countImportDuplicates(accepted, metadata);
+    const { files, decisions } = await readImportOrigins();
+    const { accepted, duplicateCount, linked } = await deduplicateTransactions(normalizedTransactions, scopeId, files);
+    const possibleDuplicateCount = await countImportDuplicates(accepted, linked, metadata, files, decisions);
     const file: ImportedFile = {
       ...metadata,
       rowCount: normalizedTransactions.length,
       validRowCount: accepted.length,
       ignoredRowCount: duplicateCount,
+      ...(linked.length ? { linkedRowCount: linked.length, linkedRows: linked } : {}),
       possibleDuplicateCount,
     };
     await db.files.add(file);
     await bulkAddTransactions(accepted);
+    if (linked.length) await protectOrigins();
 
     return {
       fileId: file.id,
@@ -129,7 +140,8 @@ function normalizeImportTransaction(
   const direction = explicitDirection ?? ((signedUnits < 0) === negativeMeansOutflow ? 'out' : 'in');
 
   const sourceRowId = transaction.id;
-  const bankTransactionId = normalizeBankTransactionId(transaction.bankTransactionId);
+  const bankTransactionId = file.sourceType === 'generic' ? normalizeBankTransactionId(transaction.bankTransactionId)
+    : trustedId(transaction.bankTransactionId ?? '');
   const fingerprintInput = {
     fileId: file.id,
     dateTs,
@@ -168,13 +180,24 @@ function normalizeImportTransaction(
   };
 }
 
-async function deduplicateTransactions(rows: { transaction: Transaction; line: number }[]) {
-  const persisted = await findByFingerprints(rows.map(({ transaction }) => transaction.fingerprint));
+async function deduplicateTransactions(rows: { transaction: Transaction; line: number }[], scopeId: string, files: ImportedFile[]) {
+  // A chave sem ID contém o arquivo. Só os IDs bancários atravessam arquivos.
+  const persisted = await findByFingerprints(rows.filter(row => row.transaction.bankTransactionId)
+    .map(row => row.transaction.fingerprint));
+  if (persisted.length) {
+    const scopes = indexFileScopes(files);
+    if (persisted.some(tx => scopes.get(tx.fileId) !== scopeId))
+      throw new Error('Identificador bancário sem vínculo com a conta deste extrato.');
+  }
   const seen = new Map(persisted.map(transaction => [transaction.fingerprint, transaction]));
   const accepted: Transaction[] = [];
+  const linked: Transaction[] = [];
+  const inputIds = new Map<string, string>();
   let duplicateCount = 0;
 
   for (const { transaction, line } of rows) {
+    const previous = inputIds.get(transaction.fingerprint);
+    inputIds.set(transaction.fingerprint, transaction.sourceRowId);
     const existing = seen.get(transaction.fingerprint);
     if (!existing) {
       seen.set(transaction.fingerprint, transaction);
@@ -183,32 +206,71 @@ async function deduplicateTransactions(rows: { transaction: Transaction; line: n
     }
 
     if (transaction.bankTransactionId && (
+      existing.id !== transaction.id || existing.source !== transaction.source ||
+      existing.bankTransactionId !== transaction.bankTransactionId ||
+      existing.currency !== transaction.currency || existing.precision !== transaction.precision ||
       existing.dateTs !== transaction.dateTs ||
       existing.amountInUnits !== transaction.amountInUnits ||
       existing.direction !== transaction.direction
     )) {
-      throw new Error(`Linha ${line} — identificador bancário repetido com data, valor ou direção divergente.`);
+      throw new Error(`Linha ${line} — identificador bancário repetido com data, valor, moeda ou direção divergente.`);
+    }
+    if (previous !== undefined && previous !== transaction.sourceRowId) {
+      throw new Error(`Linha ${line} — identificador bancário repetido no mesmo extrato. Revise o arquivo.`);
+    }
+    if (transaction.bankTransactionId && previous === undefined) {
+      linked.push(transaction);
     }
     duplicateCount += 1;
   }
 
-  return { accepted, duplicateCount };
+  return { accepted, duplicateCount, linked };
 }
 
 async function countImportDuplicates(
   accepted: Transaction[],
+  linked: Transaction[],
   file: Pick<ImportedFile, 'sourceType' | 'id' | 'scopeId'>,
+  files: ImportedFile[],
+  decisions: Decision[],
 ): Promise<number> {
-  if (accepted.length === 0) return 0;
+  const checkLinks = linked.length > 0 && decisions.some(d => d.action === 'merge');
+  if (!accepted.length && !checkLinks) return 0;
 
-  const days = new Set(accepted.map(transaction => transaction.dateTs));
+  // Pares decididos compartilham origem, dia, valor e direção. Não é preciso
+  // reler a base inteira nem alterar contagens dos arquivos anteriores.
+  const relevant = checkLinks ? accepted.concat(linked) : accepted;
+  const days = new Set(relevant.map(tx => tx.dateTs));
+  const keys = new Set(relevant.map(tx => tx.possibleDuplicateKey));
   const existing = await db.transactions.where('[source+dateTs]')
     .anyOf([...days].map(day => [file.sourceType, day]))
+    .filter(tx => keys.has(tx.possibleDuplicateKey ?? buildPossibleDuplicateKey(tx)))
     .toArray();
-  if (file.sourceType !== 'generic') return countPossibleDuplicates(accepted, undefined, existing);
 
-  const ids = [...new Set(existing.map(tx => tx.fileId))];
-  const files = await db.files.bulkGet(ids);
-  const scopes = indexFileScopes([...files.filter((f): f is ImportedFile => !!f), file]);
-  return countPossibleDuplicates(accepted, scopes, existing);
+  let history = existing;
+  if (existing.length && decisions.length) {
+    const { components, root } = confirmedComponents(existing, decisions);
+    history = [...components.values()].map(projectPayment);
+    if (checkLinks) {
+      // Uma nova ocorrência do ID pode contradizer uma confirmação manual
+      // anterior. Rejeite o arquivo inteiro antes de efetuar qualquer escrita.
+      const affected = new Map<string, Transaction[]>();
+      for (const origin of linked) {
+        const members = components.get(root(origin.id))!;
+        if (members.length > 1) affected.set(origin.id, [...members, origin]);
+      }
+      if (affected.size) {
+        for (const f of files) {
+          for (const row of f.linkedRows ?? []) affected.get(row.id)?.push(row);
+        }
+        for (const rows of affected.values()) {
+          if (!consistentEvidence(rows)) throw new EvidenceConflict();
+        }
+      }
+    }
+  }
+  if (file.sourceType !== 'generic') return countPossibleDuplicates(accepted, undefined, history);
+
+  const scopes = indexFileScopes([...files, file]);
+  return countPossibleDuplicates(accepted, scopes, history);
 }

@@ -1,7 +1,7 @@
 import { normalizeFingerprintText } from '../domain/fingerprint';
 import { inspectCsv, type CsvInspection } from './csv.inspection';
 import type { StructuredImportTransaction } from '../pipeline/import.pipeline';
-import { parseBankCsv, sanitizeCounterparty, sanitizeDescription } from './csv.utils';
+import { bankRowMetadata, parseBankCsv, sanitizeCounterparty, sanitizeDescription } from './csv.utils';
 
 export const interHeaders = ['Data Lançamento', 'Histórico', 'Descrição', 'Valor'] as const;
 
@@ -24,7 +24,7 @@ export function parseInterCsv(input: string | CsvInspection, fileName?: string):
     csv,
     interHeaders,
     { dateColumn: 'data lancamento', decimalSeparator: ',' },
-    (row, line, fields) => ({
+    (row, line, fields, record) => ({
       id: `row-${line}`,
       sourceLine: line,
       ...fields,
@@ -32,9 +32,8 @@ export function parseInterCsv(input: string | CsvInspection, fileName?: string):
       counterparty: sanitizeCounterparty(row.descricao),
       bankName: 'Inter',
       raw: {
-        linhaOriginal: Object.values(row).join(';'),
-        indexNoArquivo: String(line),
-        arquivoFonte: fileName ?? '',
+        ...bankRowMetadata(row, record, fileName),
+        ...(row.saldo ? { saldoInter: row.saldo } : {}),
       },
     }),
   );

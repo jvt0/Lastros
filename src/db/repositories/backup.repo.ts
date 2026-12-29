@@ -1,28 +1,26 @@
-import { decodeBackup, encodeBackup } from '../../backup/format'
-import { generationKey, renewGeneration } from '../generation'
+import { decodeBackup, encodeBackup, hasOverlapData, type BackupData } from '../../backup/format'
+import { generationKey, protectOrigins, renewGeneration } from '../generation'
 import { db, recoverFileScopes } from '../db'
 import { clearAll } from './transactions.repo'
-import { readCatalog } from './accounts.repo'
-
-async function readTables() {
-  const [files, transactions, templates, settings, catalog] = await Promise.all([
-    db.files.toArray(), db.transactions.toArray(), db.templates.toArray(), db.settings.toArray(), readCatalog(),
-  ])
-  return { files, transactions, templates, settings, ...catalog }
-}
+import { readLocalData, readTables } from './local.repo'
 
 function snapshot(assertCurrent: () => Promise<void>, purpose: 'export' | 'preview') {
   return db.transaction(purpose === 'export' ? 'rw' : 'r', db.tables, async () => {
     await assertCurrent()
     // A aba v3 pode ter escrito desde a última abertura. A prévia continua somente leitura.
-    if (purpose === 'export') await recoverFileScopes(db.files)
+    if (purpose === 'export') {
+      await recoverFileScopes(db.files)
+      return readLocalData()
+    }
     return readTables()
   })
 }
 
-export async function exportBackup(assertCurrent: () => Promise<void>) {
+export async function exportBackup(assertCurrent: () => Promise<void>, onExport?: (data: BackupData) => void) {
   const data = await snapshot(assertCurrent, 'export')
   data.settings = data.settings.filter(item => item.key !== generationKey)
+  // A aba pode ter permanecido aberta durante uma exclusão tardia.
+  onExport?.(data)
   return encodeBackup(data)
 }
 
@@ -48,7 +46,9 @@ export async function prepareRestore(json: string, assertCurrent: () => Promise<
       await db.files.bulkAdd(data.files)
       await db.transactions.bulkAdd(data.transactions)
       await db.settings.bulkAdd(data.settings)
-      return renewGeneration()
+      const generation = await renewGeneration()
+      if (hasOverlapData(data)) await protectOrigins()
+      return generation
     })
   }
   return { preview, hasData, commit }
