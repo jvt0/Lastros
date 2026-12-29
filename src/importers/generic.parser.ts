@@ -1,3 +1,4 @@
+import { normalizeFingerprintText } from '../domain/fingerprint'
 import { genericBankId } from '../domain/scope'
 import { isAggregateRowMarker } from './csv.columns'
 import type { Transaction } from '../domain/types'
@@ -18,6 +19,7 @@ export type GenericPreviewRow = Pick<Transaction,
   currency: 'BRL'
   precision: 2
   raw: string
+  time?: string
 }
 
 export function summarizePreview(rows: readonly GenericPreviewRow[]) {
@@ -49,6 +51,10 @@ export function previewGenericCsv(input: CsvInput, template: GenericImportTempla
   if (configErrors.length || csv.errors.some(e => e.code === 'header')) return result()
 
   const indexes = new Map(csv.headers.map((header, index) => [header, index]))
+  // Preserve a grafia original de um único horário explícito. A revisão
+  // valida a hora e compara HH:mm com HH:mm:ss sem alterar os segundos.
+  const times = csv.headers.filter(h => /^(?:hora|horario|time|transaction time|(?:hora|horario) (?:da transacao|do lancamento))$/.test(normalizeFingerprintText(h)))
+  const timeColumn = times.length === 1 ? times[0] : undefined
   const readAmount = amountReader(csv.headers, template)
   const ids = new Map<string, number>()
   const scope = template.trustedBankId
@@ -82,8 +88,10 @@ export function previewGenericCsv(input: CsvInput, template: GenericImportTempla
       }
     }
     if (errors.length !== before || !date || !amount) continue
+    const time = timeColumn && cell(timeColumn)
     rows.push({
       sourceLine: line, endLine, raw, ...date, ...amount, currency: 'BRL', precision: 2,
+      ...(time ? { time } : {}),
       description, bankName: template.bankName.trim(), bankTransactionId,
       counterparty: template.counterpartyColumn ? cell(template.counterpartyColumn) || undefined : undefined,
     })
@@ -115,7 +123,7 @@ export function parseGenericCsv(input: CsvInput, template: GenericImportTemplate
       description: row.description,
       counterparty: row.counterparty,
       bankName: row.bankName,
-      raw: { linhaOriginal: row.raw, indexNoArquivo: String(row.sourceLine) },
+      raw: { linhaOriginal: row.raw, indexNoArquivo: String(row.sourceLine), ...(row.time ? { horario: row.time } : {}) },
     }
   })
 }

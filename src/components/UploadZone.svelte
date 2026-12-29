@@ -1,4 +1,8 @@
 <script lang="ts">
+  import { tick } from 'svelte'
+  import { inspectCsv } from '../importers/csv.inspection'
+  import { identifyFormat } from '../importers/detector'
+  import ImportarGenerico from './ImportarGenerico.svelte'
   import BackupLocal from './BackupLocal.svelte'
   import RevisaoExtratos from './RevisaoExtratos.svelte'
   import type { ArquivoView } from '../stores/financeStore.svelte'
@@ -10,11 +14,80 @@
     loading: boolean
     onremove:   (id: string) => void
     onclearall: () => void
-    onfiles:    (files: FileList) => void
+    pending: boolean
+    onfiles:    (files: File[]) => Promise<void>
     onreview:   (message: string) => void
   }
 
-  const { arquivos, hasCatalog, falhas, loading, onremove, onclearall, onfiles, onreview }: Props = $props()
+  let { arquivos, hasCatalog, falhas, loading, pending = $bindable(), onremove, onclearall, onfiles, onreview }: Props = $props()
+
+  let reading = $state(false)
+  let picker: HTMLInputElement
+  let active = $state.raw<{ file: File; bytes: ArrayBuffer }>()
+  let queue = $state.raw<File[]>([])
+  let warnings = $state<string[]>([])
+  const busy = $derived(loading || reading)
+
+  // Só o arquivo em conferência fica em memória junto aos dados do aplicativo.
+  // Um lote misto pausa até que o usuário decida sobre cada CSV genérico.
+  async function advance(message?: string) {
+    if (reading) return
+    reading = true
+    pending = true
+    active = undefined
+    if (message) onreview(message)
+    try {
+      const direct: File[] = []
+      let next: { file: File; bytes: ArrayBuffer } | undefined
+      while (queue.length) {
+        const [file, ...rest] = queue
+        queue = rest
+        if (!/\.csv$/i.test(file.name)) {
+          warnings.push(file.name + ' — Selecione um arquivo CSV.')
+          continue
+        }
+        try {
+          const bytes = await file.arrayBuffer()
+          const { sourceType } = identifyFormat(inspectCsv(bytes))
+          if (sourceType === 'inter' || sourceType === 'nubank') {
+            direct.push(file)
+          } else {
+            next = { file, bytes }
+            break
+          }
+        } catch {
+          warnings.push(file.name + ' — Não foi possível ler o arquivo.')
+        }
+      }
+      if (direct.length) await importNative(direct)
+      // O formulário captura o catálogo após a conclusão dos arquivos anteriores.
+      active = next
+    } finally {
+      reading = false
+      pending = !!active
+      if (!active) {
+        await tick()
+        document.getElementById('upload-title')?.focus()
+      }
+    }
+  }
+
+  async function importNative(files: File[]) {
+    await onfiles(files)
+    for (const item of falhas) warnings.push(item.nome + ' — ' + item.meta)
+  }
+
+  async function retryNative(file: File) {
+    await importNative([file])
+    await advance()
+  }
+
+  function choose(files: FileList) {
+    if (busy || !files.length) return
+    if (!active) warnings = []
+    queue = [...Array.from(files), ...queue]
+    void advance()
+  }
 
   let dragOver = $state(false)
 
@@ -27,20 +100,38 @@
   function handleDrop(e: DragEvent) {
     e.preventDefault()
     dragOver = false
-    if (!loading && e.dataTransfer?.files?.length) onfiles(e.dataTransfer.files)
+    if (e.dataTransfer?.files?.length) choose(e.dataTransfer.files)
   }
 
   function handleFileChange(e: Event) {
     const input = e.currentTarget as HTMLInputElement
-    if (input.files?.length) onfiles(input.files)
+    if (input.files?.length) choose(input.files)
     input.value = ''
   }
 </script>
 
 <section aria-label="Importar extratos">
+  <input id="file-upload" type="file" multiple accept=".csv" disabled={busy}
+    aria-label="Selecionar arquivos CSV" class="sr-only-input" bind:this={picker} onchange={handleFileChange} />
+
+  {#if warnings.length}
+    <div class="panel import-feedback" role="alert">
+      <h2 class="panel-heading">Arquivos sem gravação</h2>
+      {#each warnings as message}
+        <p class="file-meta row-errors">{message}</p>
+      {/each}
+    </div>
+  {/if}
+
+  {#if active}
+    {#key active}
+      <ImportarGenerico file={active.file} bytes={active.bytes} remaining={queue.length}
+        {busy} onnext={advance} onreplace={() => picker.click()} onnative={retryNative} />
+    {/key}
+  {:else}
   <div class="page-head">
-    <h1 class="page-title">Importar extratos</h1>
-    <p class="page-sub">Inter e Nubank · arquivos CSV</p>
+    <h1 id="upload-title" tabindex="-1" class="page-title">Importar extratos</h1>
+    <p class="page-sub">Arquivos CSV · valores em reais</p>
   </div>
 
   <RevisaoExtratos {onreview} />
@@ -55,7 +146,7 @@
       <label
         class="panel drop-zone"
         class:drag-over={dragOver}
-        class:is-loading={loading}
+        class:is-loading={busy}
         for="file-upload"
         ondrop={handleDrop}
         ondragover={(e) => { e.preventDefault(); dragOver = true }}
@@ -65,7 +156,7 @@
           <path d="M3 7h7l2 2h9v11H3zM12 16v-5m-3 3 3-3 3 3"/>
         </svg>
         <h2 class="drop-title">
-          {loading ? 'Processando arquivos...' : 'Selecione seus extratos'}
+          {busy ? 'Processando arquivos...' : 'Selecione seus extratos'}
         </h2>
         <p class="drop-sub">
           Arraste arquivos CSV ou toque para selecionar no dispositivo.
@@ -73,27 +164,20 @@
         <div class="drop-formats">
           <span class="badge b-inter">Inter CSV</span>
           <span class="badge b-nu">Nubank CSV</span>
+          <span class="badge b-own">Outros bancos</span>
         </div>
         <span class="upload-cta primary-btn">
-          {loading ? 'Aguarde...' : 'Selecionar arquivos'}
+          {busy ? 'Aguarde...' : 'Selecionar arquivos'}
         </span>
       </label>
-
-      <input
-        id="file-upload"
-        type="file"
-        multiple
-        accept=".csv"
-        disabled={loading}
-        class="sr-only-input"
-        onchange={handleFileChange}
-      />
 
       <div class="panel how-panel">
         <h2 class="panel-heading">Como funciona</h2>
         <ol class="how-list">
-          <li><strong>Selecione ou solte</strong> um ou mais arquivos CSV do Inter ou Nubank.</li>
-          <li>O formato é detectado <strong>automaticamente</strong> pelo cabeçalho.</li>
+          <li><strong>Selecione ou solte</strong> um ou mais extratos em CSV.</li>
+          <li>O Lastros reconhece e importa automaticamente os formatos do <strong>Inter e Nubank</strong>.
+          </li>
+          <li>Para outros bancos, escolha a conta e confira as datas, entradas e saídas antes de importar.</li>
           <li>Uma movimentação confirmada em vários extratos conta uma vez. As demais ficam nos totais até sua revisão.</li>
           <li>Os dados ficam salvos neste navegador.</li>
           <li>As outras seções do Lastros refletem os dados importados.</li>
@@ -110,7 +194,7 @@
             <button
               type="button"
               class="clear-all-btn"
-              disabled={loading}
+              disabled={busy}
               onclick={onclearall}
             >
               {hasCatalog ? 'Limpar base local' : 'Remover todos'}
@@ -133,7 +217,7 @@
                   <button
                     type="button"
                     class="remove-file-btn"
-                    disabled={loading}
+                    disabled={busy}
                     aria-label="Remover {arq.nome}"
                     onclick={() => onremove(arq.id)}
                   >
@@ -148,27 +232,17 @@
 
       <BackupLocal />
 
-      {#if falhas.length > 0}
-        <div class="panel files-panel import-feedback" aria-live="polite">
-          <h2 class="panel-heading">Resultados sem gravação</h2>
-          <div class="files-list">
-            {#each falhas as arq (arq.id)}
-              <div class="file-card file-card-feedback">
-                <div class="file-top">
-                  <strong class="file-name" title={arq.nome}>{arq.nome}</strong>
-                  <span class="uf-status uf-{arq.status}">{statusLabel[arq.status]}</span>
-                </div>
-                <small class="file-meta row-errors">{arq.meta}</small>
-              </div>
-            {/each}
-          </div>
-        </div>
-      {/if}
     </div>
   </div>
+  {/if}
 </section>
 
 <style>
+  .import-feedback { margin-bottom: 16px; border-color: var(--border-hero) }
+  .row-errors + .row-errors { margin-top: 10px }
+  .row-errors { color: var(--red) }
+  #upload-title:focus { outline: none }
+  section:has(#file-upload:focus-visible) .drop-zone { outline: 2px solid var(--accent) }
   .two-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));

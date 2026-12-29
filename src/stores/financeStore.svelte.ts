@@ -1,5 +1,9 @@
 import { indexFileScopes, UNSCOPED } from '../domain/scope'
 import { fileHash } from '../utils/fileHash'
+import { decodeCsv } from '../utils/encoding'
+import { normalizeFingerprintText } from '../domain/fingerprint'
+import { parseGenericCsv } from '../importers/generic.parser'
+import type { GenericImportTemplate } from '../importers/generic.mapping'
 import { readCatalog } from '../db/repositories/accounts.repo'
 import type { BackupData } from '../backup/format'
 import { localDecisions, readLocalData } from '../db/repositories/local.repo'
@@ -10,7 +14,7 @@ import type { Match } from '../overlap/detection'
 import { liveQuery } from 'dexie'
 import { readGeneration, renewGeneration } from '../db/generation'
 import { nanoid } from 'nanoid'
-import { AlreadyImportedError, runImportPipeline, type ImportPipelineInput } from '../pipeline/import.pipeline'
+import { AlreadyImportedError, runImportPipeline, type ImportPipelineInput, type ImportResult } from '../pipeline/import.pipeline'
 import { parseInterCsv } from '../importers/inter.parser'
 import { parseNubankCsv } from '../importers/nubank.parser'
 import { inspectCsv } from '../importers/csv.inspection'
@@ -25,7 +29,14 @@ import {
 } from '../analytics/classification'
 import { exportBackup, prepareRestore, type PendingRestore } from '../db/repositories/backup.repo'
 import { db } from '../db/db'
-import type { ImportedFile, Transaction } from '../domain/types'
+import type { Account, ImportedFile, Institution, Transaction } from '../domain/types'
+
+export interface GenericOrigin {
+  institution: Institution
+  account: Account
+  newInstitution: boolean
+  newAccount: boolean
+}
 
 export interface TransacaoView {
   id: string
@@ -395,7 +406,59 @@ export function createFinanceStore() {
     })
   }
 
-  async function processUpload(fileList: FileList): Promise<void> {
+  function importGeneric(file: File, template: GenericImportTemplate, origin: GenericOrigin): Promise<ImportResult> {
+    return exclusive(async () => {
+      if (dataError || !catalogSnapshot) throw new Error('Não foi possível consultar a base local.')
+      error = null
+      // Fixe o rascunho confirmado antes da leitura assíncrona do arquivo.
+      const { newInstitution, newAccount } = origin
+      const bank = { id: origin.institution.id, name: origin.institution.name.trim() }
+      const account = { id: origin.account.id, name: origin.account.name.trim(), institutionId: origin.account.institutionId }
+      const id = template.trustedBankId && { ...template.trustedBankId }
+      const mapping = { ...template, trustedBankId: id }
+      if (!file.name.trim() || !bank.name || !account.name || bank.name !== mapping.bankName.trim()
+        || ![bank.id, account.id].every(key => /^[a-zA-Z0-9_-]{21}$/.test(key))
+        || account.institutionId !== bank.id || (newInstitution && !newAccount)
+        || (id && (id.institutionId !== bank.id || id.accountId !== account.id))) {
+        throw new Error('Confira o banco e a conta de origem do extrato.')
+      }
+
+      const bytes = await file.arrayBuffer()
+      const transactions = parseGenericCsv(bytes, mapping)
+      if (!transactions.length) throw new Error('O arquivo não contém lançamentos.')
+      const hash = await fileHash(decodeCsv(bytes, mapping.encoding))
+      const result = await write(async () => {
+        // Cadastro, extrato e lançamentos compartilham a mesma transação.
+        const { institutions, accounts } = await readCatalog()
+        const sameName = (a: string, b: string) => normalizeFingerprintText(a) === normalizeFingerprintText(b)
+        if (newInstitution) {
+          if (institutions.some(row => sameName(row.name, bank.name)))
+            throw new Error('Este banco já existe. Selecione-o na lista ou recarregue a página.')
+          await db.institutions.add(bank)
+        } else if (!institutions.some(row => row.id === bank.id && row.name === bank.name)) {
+          rejectStaleView()
+        }
+        if (newAccount) {
+          if (accounts.some(row => row.institutionId === bank.id && sameName(row.name, account.name)))
+            throw new Error('Esta conta já existe no banco. Selecione-a na lista ou recarregue a página.')
+          await db.accounts.add(account)
+        } else if (!accounts.some(row => row.id === account.id && row.institutionId === bank.id && row.name === account.name)) {
+          rejectStaleView()
+        }
+        return runImportPipeline({
+          file: { id: nanoid(), name: file.name, hash, scopeId: account.id, sourceType: 'generic', uploadedAt: new Date().toISOString() },
+          expectedGeneration: generation, transactions,
+        })
+      }, true).catch(cause => {
+        if (cause instanceof AlreadyImportedError) throw new AlreadyImportedError('Este arquivo já foi importado nesta conta ou sem conta identificada.')
+        throw cause
+      })
+      await loadData()
+      return result
+    })
+  }
+
+  async function processUpload(fileList: FileList | readonly File[]): Promise<void> {
     if (loading) return
     loading = true
     error = null
@@ -594,6 +657,7 @@ export function createFinanceStore() {
     get transacoes() { return transacoes },
     get transactions() { return transactions },
     get hasCatalog() { return !!catalogSnapshot?.institutions.length || !!catalogSnapshot?.accounts.length },
+    get catalog() { return catalogSnapshot ?? { institutions: [], accounts: [] } },
     get fileScopes() { return fileScopes },
     get classifications() { return classifications },
     get ownershipConflict() { return ledger.ownershipConflict },
@@ -614,6 +678,7 @@ export function createFinanceStore() {
     }),
     inspectBackup,
     restoreBackup,
+    importGeneric,
     processUpload,
     removeFile,
     clearAll,

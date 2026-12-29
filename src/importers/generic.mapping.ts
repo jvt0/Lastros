@@ -139,13 +139,19 @@ export function suggestMapping(csv: CsvInspection) {
   // Uma sugestão não pode contornar a conferência de moeda e direção da prévia.
   let pending = conflict || !values.length || !separators.length || !!csv.errors.length ||
     sample.some(row => row.cells.some((v, i) => isAggregateRowMarker(v, csv.headers[i])))
+  let mappingIssue: CsvIssue | undefined
   if (!pending) {
     const read = amountReader(csv.headers, {
       amountColumn: amounts[0]?.header, creditColumn: credits[0]?.header, debitColumn: debits[0]?.header,
       decimalSeparator: separators[0], thousandsSeparator: separators[0] === ',' ? '.' : ',', negativeMeansOutflow: true,
     })
     for (const row of sample) {
-      read(column => row.cells[csv.headers.indexOf(column)], () => { pending = true })
+      read(column => row.cells[csv.headers.indexOf(column)], (code, message, column) => {
+        pending = true
+        if (code === 'currency' || code === 'direction') {
+          mappingIssue ??= { code, message, column, line: row.line, endLine: row.endLine }
+        }
+      })
       if (pending) break
     }
   }
@@ -155,6 +161,7 @@ export function suggestMapping(csv: CsvInspection) {
   const thousands: DecimalSeparator = decimalSeparator.suggested === ',' ? '.' : ','
   const headers = (cols: typeof columns) => cols.map(c => c.header)
   return {
+    mappingIssue,
     dateColumn: suggestion(headers(dates)),
     descriptionColumn: suggestion(headers(descriptions)),
     amountColumn: suggestion(headers(amounts), pending),

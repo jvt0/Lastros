@@ -16,6 +16,7 @@
 
   // ── Navegação ─────────────────────────────────────────────────
   let activeTab = $state<TabId>('transacoes')
+  let importPending = $state(false)
 
   // ── Métricas derivadas do store real ──────────────────────────
   const totalTransacoes = $derived(financeStore.transacoes.length)
@@ -136,17 +137,22 @@
         <AbaPadroes fileScopes={financeStore.fileScopes} transactions={financeStore.transactions} ongoUpload={() => (activeTab = 'upload')} />
       {/if}
 
-    {:else if activeTab === 'upload'}
-      <UploadZone
-        arquivos={financeStore.arquivos}
-        hasCatalog={financeStore.hasCatalog}
-        onremove={handleRemove}
-        onclearall={handleClearAll}
-        falhas={financeStore.falhasDeImportacao}
-        loading={financeStore.loading}
-        onfiles={financeStore.processUpload}
-        onreview={showToast}
-      />
+    {/if}
+
+    {#if activeTab === 'upload' || importPending}
+      <div hidden={activeTab !== 'upload'}>
+        <UploadZone
+          bind:pending={importPending}
+          arquivos={financeStore.arquivos}
+          hasCatalog={financeStore.hasCatalog}
+          onremove={handleRemove}
+          onclearall={handleClearAll}
+          falhas={financeStore.falhasDeImportacao}
+          loading={financeStore.loading}
+          onfiles={financeStore.processUpload}
+          onreview={showToast}
+        />
+      </div>
     {/if}
   {/if}
 

@@ -21,6 +21,7 @@
   const { transacoes, ongoUpload }: Props = $props()
 
   const PAGE_SIZE = 200
+  const banks = $derived([...new Set(transacoes.map(t => t.banco_origem))].sort((a, b) => a.localeCompare(b, 'pt-BR')))
   let editor = $state<EditorClassificacao>()
   const categories = $derived(distinctLabels(transacoes.flatMap(tx => tx.category ? [tx.category] : []))
     .sort((a, b) => a.localeCompare(b, 'pt-BR')))
@@ -103,7 +104,7 @@
   {:else if banco === 'Inter'}
     <span class="badge b-inter">Inter</span>
   {:else}
-    <span class="badge">{banco}</span>
+    <span class="badge bank-name">{banco}</span>
   {/if}
 {/snippet}
 
@@ -134,8 +135,7 @@
       onchange={resetPage}
     >
       <option value="">Todos os bancos</option>
-      <option value="Inter">Inter</option>
-      <option value="Nubank">Nubank</option>
+      {#each banks as bank}<option value={bank}>{bank}</option>{/each}
     </select>
 
     <select
@@ -228,7 +228,7 @@
       <path d="M3 7h7l2 2h9v11H3zM12 16v-5m-3 3 3-3 3 3"/>
     </svg>
     <h1 class="empty-title">Nenhum extrato carregado</h1>
-    <p class="empty-sub">Importe extratos CSV do Inter ou Nubank para visualizar e analisar suas transações.</p>
+    <p class="empty-sub">Importe extratos em CSV para visualizar e analisar suas transações.</p>
     <button type="button" class="empty-btn" onclick={ongoUpload}>
       Adicionar extratos
     </button>
@@ -364,6 +364,8 @@
 {/if}
 
 <style>
+  .bank-name { white-space: normal; overflow-wrap: anywhere; max-width: 100%; color: var(--blue); background: #7cb4f814 }
+  .tools select[aria-label="Banco"] { max-width: min(210px, 100%); text-overflow: ellipsis }
   .section-header {
     display: flex;
     align-items: baseline;

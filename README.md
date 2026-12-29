@@ -11,12 +11,15 @@
 
 ## Funcionalidades
 
-- **Importação de extratos CSV**: leitura de arquivos de conta corrente do **Banco Inter** e do **Nubank** com detecção automática de layout.
+- O Lastros importa automaticamente extratos de conta corrente do **Inter** e do **Nubank** nos formatos reconhecidos.
+- Para **outros bancos**, selecione a conta ou crie uma usando um nome de sua escolha. Confira a correspondência entre colunas, o período e os totais do arquivo antes de confirmar a importação.
+- Escolha uma **categoria** e várias **etiquetas** para cada transação ou defina um padrão por contraparte. Os ajustes individuais têm prioridade. Filtre os lançamentos e veja as saídas por categoria em Análises.
 - **Visão consolidada**: consolidação de entradas, saídas, saldo líquido e volume movimentado, com filtros, busca e ordenação.
 - **Filtros**: seleção de período em Transações e Análises e filtros de valor por mínimo, máximo, valor exato ou intervalo em Transações.
 - **Contrapartes**: ranking de pessoas e empresas e histórico mensal por contraparte.
 - **Análises**: fluxo mensal, saídas repetidas (2 ou mais lançamentos), possíveis cobranças recorrentes e movimentações atípicas em relação ao histórico, com insights financeiros refinados e isolamento de transferências entre contas próprias.
-- **Tratamento de duplicatas**: arquivos ou lançamentos com duplicidade confirmada são ignorados na reimportação; lançamentos da mesma fonte que coincidem em data, valor e direção quando não há identificador bancário único no grupo são preservados e sinalizados como *possíveis duplicatas*.
+- Na **revisão de extratos**, confira movimentações que se repetem em arquivos diferentes. O Lastros vincula automaticamente lançamentos compatíveis com o mesmo identificador bancário confiável. As demais coincidências contam separadamente até você confirmar a união. Você pode desfazer essa decisão.
+- Em **Importar**, salve um backup local em JSON ou confira a prévia de um backup antes de substituir os dados deste navegador.
 - **Exportação CSV**: exportação das transações para análise externa.
 - **Interface responsiva**: layout refinado para filtros, tabela de transações e visualização em dispositivos móveis.
 
@@ -33,8 +36,10 @@
 ## Privacidade e limitações
 
 - **Armazenamento local por origem**: os extratos são processados no cliente e gravados no **IndexedDB** do navegador, sem backend próprio nem sincronização em nuvem. Os dados ficam restritos à origem e ao perfil do navegador, podendo ser perdidos ao limpar os dados do site ou usar navegação privada.
-- **Sem backup restaurável**: a exportação CSV destina-se a consulta e uso externo e não reconstrói a base interna da aplicação. Preserve os CSVs originais emitidos pelos bancos.
-- **Escopo atual**: suporta apenas extratos CSV de conta corrente do Inter e do Nubank em Reais (`BRL`). Saídas repetidas indicam frequência no período (não comprovam assinatura ou periodicidade). Os sinais de recorrência e de movimentações atípicas se baseiam no histórico importado. A identificação de transferências próprias baseia-se nos padrões textuais das descrições bancárias.
+- O **backup JSON** contém dados financeiros em texto aberto. Guarde-o em local privado. A exportação CSV serve para consulta externa. Preserve também os extratos originais.
+- O importador aceita extratos em **reais (BRL)** com data, descrição e uma coluna de valor com sinal ou duas colunas separadas de crédito e débito. Alguns layouts exigem ajustes em **Editar identificação**. Se uma linha for inválida, o arquivo inteiro fica pendente. Verifique cada lançamento antes de confirmar e use a mesma conta em importações futuras.
+- A prévia mostra os totais do arquivo antes da verificação de duplicatas. Só marque um identificador como confiável se o banco atribuir um código único e estável a cada movimentação daquela conta.
+- As sugestões de recorrência e de movimentações atípicas dependem do histórico importado. O Lastros identifica transferências próprias por padrões nas descrições bancárias.
 
 ## Stack tecnológica
 

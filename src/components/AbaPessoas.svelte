@@ -145,7 +145,7 @@
       <path d="M3 7h7l2 2h9v11H3zM12 16v-5m-3 3 3-3 3 3"/>
     </svg>
     <h1 class="empty-title">Nenhum extrato carregado</h1>
-    <p class="empty-sub">Importe extratos do Inter ou Nubank para ver o ranking de pessoas e empresas com quem você transacionou.</p>
+    <p class="empty-sub">Importe extratos em CSV para ver o ranking de pessoas e empresas com quem você transacionou.</p>
     <button type="button" class="empty-btn" onclick={ongoUpload}>
       Adicionar extratos
     </button>
@@ -237,7 +237,7 @@
                         {:else if banco === 'Inter'}
                           <span class="badge b-inter">Inter</span>
                         {:else}
-                          <span class="badge">{banco}</span>
+                          <span class="badge bank-name">{banco}</span>
                         {/if}
                       {/each}
                     </span>
@@ -278,6 +278,7 @@
 {/if}
 
 <style>
+  .bank-name { white-space: normal; overflow-wrap: anywhere; max-width: 100%; color: var(--blue); background: #7cb4f814 }
   .filters-panel {
     margin-bottom: 14px;
   }

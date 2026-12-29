@@ -1,7 +1,7 @@
 import { normalizeFingerprintText } from '../domain/fingerprint'
 import type { ImportDelimiter } from '../domain/types'
 import { decodeCsv, type CsvEncoding, type CsvInput } from '../utils/encoding'
-import { columnRole, isAmountSample, isDateSample } from './csv.columns'
+import { columnRole, isAmountSample, isDateSample, preambleUnitIssue } from './csv.columns'
 import { scanCsv, type CsvRecord } from './csv.utils'
 
 export const delimiters: readonly ImportDelimiter[] = [',', ';', '\t']
@@ -114,6 +114,9 @@ export function inspectCsv(input: CsvInput, options: CsvOptions = {}): CsvInspec
       return
     }
     if (line < header.line) {
+      // Uma unidade incompatível invalida a tabela inteira, inclusive a prévia.
+      const unitError = preambleUnitIssue(cells)
+      if (unitError) issue('header', unitError)
       if (repeated(cells) || (cells.length >= 3 && headerScore(cells) >= 2)) {
         previousHeader = true
         issue('repeated_header', 'Possível cabeçalho anterior à linha selecionada.')

@@ -23,8 +23,8 @@ function words(header: string) {
 
 export function columnRole(header: string): ColumnRole | undefined {
   const name = words(header.replace(/(^|[^a-z])R\$/gi, '$1')).replace(/ (?:em )?(?:brl|reais)$/, '')
-  if (/\b(?:moeda|currency|ccy)\b/.test(name)) return 'currencyColumn'
-  if (/\b(?:d c|c d|debito credito|credito debito)\b/.test(name)) return 'directionColumn'
+  if (/\b(?:moeda|divisas?|currency|ccy)\b/.test(name)) return 'currencyColumn'
+  if (/^(?:sinal|sign)\b|\b(?:d c|c d|debito credito|credito debito)\b/.test(name)) return 'directionColumn'
   const role = (Object.keys(names) as (keyof typeof names)[]).find(key => names[key].includes(name))
   if (role) return role
   if (/^(?:tipo|natureza) (?:d[aeo] )?(?:operacao|movimento|transacao|lancamento)$/.test(name)) return 'typeColumn'
@@ -60,11 +60,29 @@ export function unitIssue(header: string): string | undefined {
   }
 }
 
+// Um titular chamado “Mercado Mil” não declara escala. Exigir contexto
+// monetário, inclusive quando o rótulo e a unidade ocupam células distintas.
+export function preambleUnitIssue(cells: string[]) {
+  for (const [index, cell] of cells.entries()) {
+    const text = normalizeFingerprintText(cell).replace(/_/g, ' ')
+    const start = text.search(/\b(?:valor(?:es)?|montantes?|quantias?|amounts?|unidade|units?|escala|moeda|divisa|currency|ccy)\b/)
+    if (start === -1) continue
+    const declaration = text.slice(start)
+    const issue = unitIssue(declaration) ?? unitIssue(cells[index + 1] ?? '')
+    if (issue) return issue
+  }
+}
+
 export function monetaryColumnIssue(header: string): string | undefined {
   if (isBalanceColumn(header)) return 'Saldo, subtotal ou agregado não representa o valor de uma movimentação.'
   const role = columnRole(header)
   if (role && role !== 'amountColumn' && role !== 'creditColumn' && role !== 'debitColumn') {
     return 'Esta coluna não representa um valor monetário.'
+  }
+  // Uma sequência numérica de documento não é um valor. Preserve rótulos
+  // monetários explícitos, como “Crédito em conta”.
+  if (!role && /\b(?:doc|documentos?|agencia|conta|codigo|numero|identificador|protocolo|cpf|cnpj|referencia|id|nsu)\b/.test(words(header))) {
+    return 'Uma coluna de identificação não pode representar o valor do lançamento.'
   }
   return unitIssue(header)
 }
