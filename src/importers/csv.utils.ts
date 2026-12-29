@@ -1,8 +1,10 @@
 import Papa, { type ParseError, type ParseMeta } from 'papaparse'
 import { normalizeFingerprintText } from '../domain/fingerprint'
-import type { Direction } from '../domain/types'
+import type { Direction, ImportDelimiter } from '../domain/types'
 import { parseBrlAmount } from '../normalization/amount'
 import { normalizeTransactionDate } from '../normalization/date'
+import { auxiliaryChecks } from './csv.amount'
+import type { CsvInspection, CsvIssue } from './csv.inspection'
 export { sanitizeCounterparty } from '../utils/sanitize'
 
 export type CsvRow = string[]
@@ -66,66 +68,80 @@ export function isCsvEmpty(rows: CsvRow[]): boolean {
   return rows.length === 0
 }
 
-/** Valida o CSV inteiro e mantém o número físico da linha, inclusive com campos multilinha. */
-export function parseBankCsv<T>(
+export type CsvRecord = {
+  line: number
+  endLine: number
+  cells: string[]
+  raw: string
+  malformed: boolean
+}
+
+/** O cursor do PapaParse conta caracteres, inclusive aspas escapadas e quebras internas. */
+export function scanCsv(
   text: string,
-  delimiter: ',' | ';',
-  requiredHeaders: string[],
-  parseRow: (cells: Record<string, string>, line: number) => T,
+  delimiter: ImportDelimiter,
+  visit: (row: CsvRecord) => void | false,
   firstLine = 1,
-): T[] {
+) {
   const csv = stripBom(text)
-  const transactions: T[] = []
-  const errors: string[] = []
-  let headers: string[] | undefined
   let line = firstLine
   let cursor = 0
-
   Papa.parse<string[]>(csv, {
     delimiter,
-    step({ data, errors: csvErrors, meta }, parser) {
-      const rowLine = line
-      line += csv.slice(cursor, meta.cursor).match(/\r\n|\r|\n/g)?.length ?? 0
+    step({ data, errors, meta }, parser) {
+      const start = line
+      const chunk = csv.slice(cursor, meta.cursor)
       cursor = meta.cursor
-
-      if (csvErrors.length) {
-        errors.push(`Linha ${rowLine} — CSV malformado (verifique as aspas).`)
-        if (!headers) parser.abort()
-        return
-      }
-
-      const cells = data.map(normalizeCell)
-      if (cells.every(cell => cell === '')) return
-
-      if (!headers) {
-        headers = cells.map(normalizeFingerprintText)
-        const missing = requiredHeaders.filter(header => !headers?.includes(normalizeFingerprintText(header)))
-        if (missing.length) {
-          errors.push(`Linha ${rowLine} — cabeçalho incompleto. Colunas obrigatórias ausentes: ${missing.join(', ')}.`)
-        }
-        if (headers.includes('') || new Set(headers).size !== headers.length) {
-          errors.push(`Linha ${rowLine} — cabeçalho contém colunas vazias ou repetidas.`)
-        }
-        if (errors.length) parser.abort()
-        return
-      }
-
-      if (cells.length !== headers.length) {
-        errors.push(`Linha ${rowLine} — esperadas ${headers.length} colunas, encontradas ${cells.length}.`)
-        return
-      }
-
-      try {
-        const row = Object.fromEntries(headers.map((header, index) => [header, cells[index]]))
-        transactions.push(parseRow(row, rowLine))
-      } catch (error) {
-        errors.push(`Linha ${rowLine} — ${error instanceof Error ? error.message : String(error)}`)
+      const raw = chunk.endsWith(meta.linebreak) ? chunk.slice(0, -meta.linebreak.length) : chunk
+      line += chunk.match(/\r\n|\r|\n/g)?.length ?? 0
+      if (!errors.length && data.length === 1 && !raw.trim()) return
+      const endLine = raw === chunk ? line : line - 1
+      if (visit({ line: start, endLine, cells: data.map(normalizeCell), raw, malformed: !!errors.length }) === false) {
+        parser.abort()
       }
     },
   })
+}
 
-  if (errors.length) throw new Error(errors.join('\n'))
-  if (!headers) throw new Error(`Linha ${firstLine} — Cabeçalho não encontrado.`)
+export function formatCsvIssues(errors: readonly CsvIssue[]) {
+  return errors.map(e => e.line ? `Linha ${e.line} — ${e.message}` : e.message).join('\n')
+}
+
+/** Consome exatamente os registros e erros da inspeção, sem reinterpretar o texto. */
+export function parseBankCsv<T>(
+  csv: CsvInspection,
+  requiredHeaders: readonly string[],
+  layout: { dateColumn: string; decimalSeparator: ',' | '.' },
+  parseRow: (cells: Record<string, string>, line: number, fields: Omit<ReturnType<typeof parseBankFields>, 'amountInUnits'>) => T,
+): T[] {
+  const transactions: T[] = []
+  const headers = csv.headers.map(normalizeFingerprintText)
+  const line = (csv.headerRowIndex ?? 0) + 1
+  const missing = requiredHeaders.filter(header => !headers.includes(normalizeFingerprintText(header)))
+  if (missing.length && headers.length) {
+    throw new Error(`Linha ${line} — cabeçalho incompleto. Colunas obrigatórias ausentes: ${missing.join(', ')}.`)
+  }
+
+  // Os parsers nativos retornam [] para um cabeçalho válido sem lançamentos.
+  const errors = csv.errors.filter(e => e.code !== 'empty' || !headers.length)
+  if (!headers.length || errors.some(e => e.code === 'header')) throw new Error(formatCsvIssues(errors))
+  const check = auxiliaryChecks(headers, {
+    amountColumn: 'valor', decimalSeparator: layout.decimalSeparator, negativeMeansOutflow: true,
+    thousandsSeparator: layout.decimalSeparator === ',' ? '.' : null,
+  })
+  for (const { cells, line } of csv.rows) {
+    if (cells.every(cell => cell === '')) continue
+    try {
+      const row = Object.fromEntries(headers.map((header, index) => [header, cells[index]]))
+      const { amountInUnits, ...fields } = parseBankFields(row[layout.dateColumn], row.valor, layout.decimalSeparator)
+      check({ amountInUnits, direction: fields.direction }, column => row[column],
+        (code, message, column) => errors.push({ code, line, column, message }))
+      transactions.push(parseRow(row, line, fields))
+    } catch (error) {
+      errors.push({ code: 'native', line, message: error instanceof Error ? error.message : String(error) })
+    }
+  }
+  if (errors.length) throw new Error(formatCsvIssues(errors.sort((a, b) => (a.line ?? 0) - (b.line ?? 0))))
   return transactions
 }
 
@@ -147,5 +163,5 @@ export function parseBankFields(date: string, value: string, decimalSeparator: '
 
   if (!amount || errors.length) throw new Error(errors.join(' '))
   const direction: Direction = amount.signedUnits < 0 ? 'out' : 'in'
-  return { date, amount: amount.decimal, direction }
+  return { date, amount: amount.decimal, direction, amountInUnits: Math.abs(amount.signedUnits) }
 }

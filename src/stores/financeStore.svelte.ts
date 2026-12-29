@@ -2,9 +2,11 @@ import { liveQuery } from 'dexie'
 import { readGeneration, renewGeneration } from '../db/generation'
 import { nanoid } from 'nanoid'
 import { AlreadyImportedError, runImportPipeline, type ImportPipelineInput } from '../pipeline/import.pipeline'
-import { findInterHeader, parseInterCsv } from '../importers/inter.parser'
+import { parseInterCsv } from '../importers/inter.parser'
 import { parseNubankCsv } from '../importers/nubank.parser'
-import { normalizeFingerprintText } from '../domain/fingerprint'
+import { inspectCsv } from '../importers/csv.inspection'
+import { formatCsvIssues } from '../importers/csv.utils'
+import { identifyFormat } from '../importers/detector'
 import { clearAll as dbClearAll } from '../db/repositories/transactions.repo'
 import { deleteFile } from '../db/repositories/files.repo'
 import { readClassifications, saveClassification } from '../db/repositories/classification.repo'
@@ -14,7 +16,7 @@ import {
 } from '../analytics/classification'
 import { exportBackup, prepareRestore, type PendingRestore } from '../db/repositories/backup.repo'
 import { db } from '../db/db'
-import type { ImportedFile, SourceType, Transaction } from '../domain/types'
+import type { ImportedFile, Transaction } from '../domain/types'
 
 export interface TransacaoView {
   id: string
@@ -40,16 +42,6 @@ async function sha256(text: string): Promise<string> {
   const data = new TextEncoder().encode(text)
   const buf = await crypto.subtle.digest('SHA-256', data)
   return Array.from(new Uint8Array(buf), (byte) => byte.toString(16).padStart(2, '0')).join('')
-}
-
-function detectSource(csvText: string): SourceType | null {
-  const lines = csvText.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/)
-  const firstLine = lines.find(line => line.trim()) ?? ''
-  const cells = normalizeFingerprintText(firstLine).split(',').map(cell => cell.trim().replace(/^"|"$/g, ''))
-  const nubankColumns = ['data', 'valor', 'identificador', 'descricao']
-  if (nubankColumns.filter(column => cells.includes(column)).length >= 2) return 'nubank'
-  if (findInterHeader(lines) !== -1) return 'inter'
-  return null
 }
 
 function hasCompatibleAmount(tx: Transaction): boolean {
@@ -279,11 +271,14 @@ export function createFinanceStore() {
         let saving = false
         try {
           const text = await file.text()
-          const source = detectSource(text)
-          if (!source) throw new Error('Linha 1 — cabeçalho não reconhecido. Selecione um CSV do Inter ou Nubank.')
+          const csv = inspectCsv(text)
+          const { sourceType: source } = identifyFormat(csv)
+          if (source !== 'inter' && source !== 'nubank') {
+            throw new Error(formatCsvIssues(csv.errors) || 'Linha 1 — cabeçalho não reconhecido. Selecione um CSV do Inter ou Nubank.')
+          }
 
           const parse = source === 'inter' ? parseInterCsv : parseNubankCsv
-          const transactions = parse(text, file.name)
+          const transactions = parse(csv, file.name)
           if (transactions.length === 0) throw new Error('O arquivo não contém lançamentos.')
 
           const importedFile: ImportPipelineInput['file'] = {

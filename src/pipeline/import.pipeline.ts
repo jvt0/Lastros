@@ -17,6 +17,7 @@ import { bulkAddTransactions, findByFingerprints } from '../db/repositories/tran
 import { normalizeDescription } from '../normalization/description';
 import { detectOwnTransfer, normalizeCounterparty } from '../normalization/counterparty';
 import { normalizeTransactionDate, type DateInput } from '../normalization/date';
+import { normalizeBankTransactionId } from '../normalization/bankId';
 import { parseBrlAmount, type MonetaryInput } from '../normalization/amount';
 
 export type StructuredImportTransaction = {
@@ -114,11 +115,7 @@ function normalizeImportTransaction(
   const direction = explicitDirection ?? ((signedUnits < 0) === negativeMeansOutflow ? 'out' : 'in');
 
   const sourceRowId = transaction.id;
-  const candidateId = transaction.bankTransactionId?.trim();
-  // Placeholders em campos de identificação não representam lançamentos bancários.
-  const bankTransactionId = candidateId && !/^(?:[-–—]+|0+|n\/?a|null|sem id)$/i.test(candidateId)
-    ? candidateId
-    : undefined;
+  const bankTransactionId = normalizeBankTransactionId(transaction.bankTransactionId);
   const fingerprintInput = {
     fileId: file.id,
     dateTs,

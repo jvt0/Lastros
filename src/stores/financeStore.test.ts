@@ -51,6 +51,19 @@ describe('financeStore', () => {
     },
   )
 
+  it('mantém o upload restrito a layouts nativos completos', async () => {
+    await financeStore.processUpload(files(
+      ['generico.csv', 'Data,Valor,Descrição\n01/08/2025,10.00,Exemplo'],
+      ['incompleto.csv', 'Data,Valor,Identificador,Texto\n01/08/2025,10.00,01,Exemplo'],
+    ))
+    expect(await db.files.count()).toBe(0)
+    expect(await db.transactions.count()).toBe(0)
+    expect(financeStore.falhasDeImportacao).toMatchObject([
+      { nome: 'generico.csv', meta: expect.stringContaining('cabeçalho não reconhecido') },
+      { nome: 'incompleto.csv', status: 'err' },
+    ])
+  })
+
   it('deduplica extratos Nubank sobrepostos e preserva compras com identificadores diferentes', async () => {
     await financeStore.processUpload(files(
       ['original.csv', `${nubank}\n01/08/2025,-4.50,bank-a,Café\n01/08/2025,-4.50,bank-b,Café`],
