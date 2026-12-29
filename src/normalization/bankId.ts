@@ -14,3 +14,8 @@ export function normalizeBankTransactionId(value?: string): string | undefined {
   }
   return id;
 }
+
+export function trustedId(value: string) {
+  const id = normalizeBankTransactionId(value)
+  return id && !/^(?:n\/?d|none|undefined|0+([.,-]0+)+)$/i.test(id) ? id : undefined
+}

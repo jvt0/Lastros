@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { FileScopes } from '../domain/scope'
   import type { Transaction } from '../domain/types'
   import {
     buildInsightsAnalytics,
@@ -21,10 +22,11 @@
 
   interface Props {
     transactions: Transaction[]
+    fileScopes: FileScopes
     ongoUpload: () => void
   }
 
-  const { transactions, ongoUpload }: Props = $props()
+  const { transactions, fileScopes, ongoUpload }: Props = $props()
 
   let periodPreset = $state<PeriodPreset>('all')
   let customStart = $state('')
@@ -52,9 +54,9 @@
 
   const periodSummary = $derived(buildSummaryAnalytics(filteredTransactions))
   const categories = $derived(buildCategorySummary(filteredTransactions))
-  const insights = $derived(buildInsightsAnalytics(filteredTransactions))
-  const recurringCharges = $derived(detectPossibleRecurringCharges(filteredTransactions))
-  const unusualTransactions = $derived(detectUnusualTransactions(transactions))
+  const insights = $derived(buildInsightsAnalytics(filteredTransactions, fileScopes))
+  const recurringCharges = $derived(detectPossibleRecurringCharges(filteredTransactions, fileScopes))
+  const unusualTransactions = $derived(detectUnusualTransactions(transactions, fileScopes))
   const visibleUnusual = $derived(filterTransactionsByPeriod(unusualTransactions, resolvedPeriod))
 
   function formatHistoricalMedian(twiceMedian: bigint): string {

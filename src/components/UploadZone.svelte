@@ -4,6 +4,7 @@
 
   interface Props {
     arquivos: ArquivoView[]
+    hasCatalog: boolean
     falhas: ArquivoView[]
     loading: boolean
     onremove:   (id: string) => void
@@ -11,7 +12,7 @@
     onfiles:    (files: FileList) => void
   }
 
-  const { arquivos, falhas, loading, onremove, onclearall, onfiles }: Props = $props()
+  const { arquivos, hasCatalog, falhas, loading, onremove, onclearall, onfiles }: Props = $props()
 
   let dragOver = $state(false)
 
@@ -101,14 +102,14 @@
       <div class="panel files-panel">
         <div class="files-header">
           <h2 class="panel-heading" style="margin-bottom:0">Arquivos carregados</h2>
-          {#if arquivos.length > 0}
+          {#if arquivos.length > 0 || hasCatalog}
             <button
               type="button"
               class="clear-all-btn"
               disabled={loading}
               onclick={onclearall}
             >
-              Remover todos
+              {hasCatalog ? 'Limpar base local' : 'Remover todos'}
             </button>
           {/if}
         </div>

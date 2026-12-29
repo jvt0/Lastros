@@ -17,3 +17,9 @@ export async function renewGeneration() {
   await db.settings.put({ key: generationKey, value })
   return value
 }
+
+// Chamar dentro da mesma transação de escrita que usa os dados da prévia.
+export async function assertGeneration(expected: string | null) {
+  if (await readGeneration() !== expected)
+    throw new Error('A base local mudou em outra aba. Recarregue esta página.')
+}

@@ -12,7 +12,10 @@ import type {
   Transaction,
 } from '../domain/types';
 import { db } from '../db/db';
-import { addFile, getFileByHash } from '../db/repositories/files.repo';
+import { assertGeneration } from '../db/generation';
+import { countPossibleDuplicates } from '../analytics/possibleDuplicates';
+import { indexFileScopes, UNSCOPED, validateBankScope } from '../domain/scope';
+import { checkFileForImport } from '../db/repositories/files.repo';
 import { bulkAddTransactions, findByFingerprints } from '../db/repositories/transactions.repo';
 import { normalizeDescription } from '../normalization/description';
 import { detectOwnTransfer, normalizeCounterparty } from '../normalization/counterparty';
@@ -36,7 +39,11 @@ export type StructuredImportTransaction = {
 };
 
 export type ImportPipelineInput = {
-  file: Omit<ImportedFile, 'rowCount' | 'validRowCount' | 'ignoredRowCount' | 'possibleDuplicateCount'>;
+  /** Valor capturado na leitura da base. Omissão só é válida em bases sem marcador. */
+  expectedGeneration?: string | null;
+  file: Pick<ImportedFile, 'id' | 'name' | 'sourceType' | 'hash' | 'uploadedAt' | 'templateId' | 'notes'> & {
+    scopeId?: string;
+  };
   transactions: StructuredImportTransaction[];
   options?: {
     dateFormat?: ImportDateFormat;
@@ -52,34 +59,41 @@ export type ImportResult = {
   possibleDuplicateCount: number;
 };
 
-export class AlreadyImportedError extends Error {}
+export { AlreadyImportedError } from '../db/repositories/files.repo';
 
 export async function runImportPipeline(input: ImportPipelineInput): Promise<ImportResult> {
+  const { scopeId = UNSCOPED } = input.file;
+  const metadata = { ...input.file, scopeId };
+  const { expectedGeneration = null } = input;
   const normalizedTransactions = input.transactions.map((transaction, index) => {
     const line = transaction.sourceLine ?? index + 2;
     try {
-      return { transaction: normalizeImportTransaction(transaction, input.file, input.options), line };
+      return { transaction: normalizeImportTransaction(transaction, metadata, input.options), line };
     } catch (error) {
       throw new Error(`Linha ${line} — ${error instanceof Error ? error.message : String(error)}`);
     }
   });
 
   // A leitura de identidades e a gravação compartilham a mesma transação.
-  return db.transaction('rw', [db.files, db.transactions], async () => {
-    if (await getFileByHash(input.file.hash)) {
-      throw new AlreadyImportedError(`O arquivo com hash "${input.file.hash}" já foi importado.`);
+  return db.transaction('rw', [db.files, db.transactions, db.settings, db.accounts, db.institutions], async () => {
+    await assertGeneration(expectedGeneration);
+    const account = await checkFileForImport(metadata);
+    if (metadata.sourceType === 'generic') {
+      for (const { transaction } of normalizedTransactions) {
+        if (transaction.bankTransactionId) validateBankScope(account, transaction.bankTransactionId);
+      }
     }
 
     const { accepted, duplicateCount } = await deduplicateTransactions(normalizedTransactions);
-    const possibleDuplicateCount = await countPossibleDuplicates(accepted, input.file.sourceType);
+    const possibleDuplicateCount = await countImportDuplicates(accepted, metadata);
     const file: ImportedFile = {
-      ...input.file,
-      rowCount: input.transactions.length,
+      ...metadata,
+      rowCount: normalizedTransactions.length,
       validRowCount: accepted.length,
       ignoredRowCount: duplicateCount,
       possibleDuplicateCount,
     };
-    await addFile(file);
+    await db.files.add(file);
     await bulkAddTransactions(accepted);
 
     return {
@@ -181,32 +195,20 @@ async function deduplicateTransactions(rows: { transaction: Transaction; line: n
   return { accepted, duplicateCount };
 }
 
-async function countPossibleDuplicates(
+async function countImportDuplicates(
   accepted: Transaction[],
-  source: ImportedFile['sourceType'],
+  file: Pick<ImportedFile, 'sourceType' | 'id' | 'scopeId'>,
 ): Promise<number> {
   if (accepted.length === 0) return 0;
 
   const days = new Set(accepted.map(transaction => transaction.dateTs));
   const existing = await db.transactions.where('[source+dateTs]')
-    .anyOf([...days].map(day => [source, day]))
+    .anyOf([...days].map(day => [file.sourceType, day]))
     .toArray();
-  const groups = new Map<string, { count: number; withoutBankId: boolean }>();
+  if (file.sourceType !== 'generic') return countPossibleDuplicates(accepted, undefined, existing);
 
-  for (const transactions of [existing, accepted]) {
-    for (const transaction of transactions) {
-      if (!Number.isSafeInteger(transaction.amountInUnits) || transaction.amountInUnits <= 0 ||
-          transaction.currency !== 'BRL' || transaction.precision !== 2) continue;
-      const key = buildPossibleDuplicateKey(transaction);
-      const group = groups.get(key) ?? { count: 0, withoutBankId: false };
-      group.count += 1;
-      group.withoutBankId ||= !transaction.bankTransactionId;
-      groups.set(key, group);
-    }
-  }
-
-  return accepted.filter(transaction => {
-    const group = transaction.possibleDuplicateKey && groups.get(transaction.possibleDuplicateKey);
-    return group && group.count > 1 && group.withoutBankId;
-  }).length;
+  const ids = [...new Set(existing.map(tx => tx.fileId))];
+  const files = await db.files.bulkGet(ids);
+  const scopes = indexFileScopes([...files.filter((f): f is ImportedFile => !!f), file]);
+  return countPossibleDuplicates(accepted, scopes, existing);
 }

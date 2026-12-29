@@ -1,3 +1,4 @@
+import { genericBankId } from '../domain/scope'
 import { isAggregateRowMarker } from './csv.columns'
 import type { Transaction } from '../domain/types'
 import { normalizeTransactionDate } from '../normalization/date'
@@ -74,7 +75,7 @@ export function previewGenericCsv(input: CsvInput, template: GenericImportTempla
       if (id) {
         // O pipeline e o backup continuam usando buildBankFingerprint('generic', id).
         // A tupla JSON mantém limites inequívocos mesmo com separadores dentro dos IDs.
-        bankTransactionId = JSON.stringify(['generic:v1', scope.institutionId.trim(), scope.accountId.trim(), id])
+        bankTransactionId = genericBankId(scope.institutionId, scope.accountId, id)
         const previous = ids.get(bankTransactionId)
         if (previous) report('identity', `Identificador já presente na linha ${previous}. Revise a coluna de identidade.`, scope.column)
         ids.set(bankTransactionId, line)

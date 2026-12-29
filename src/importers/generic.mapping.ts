@@ -1,6 +1,6 @@
 import type { DecimalSeparator, ImportDateFormat, ImportTemplate } from '../domain/types'
 import { amountReader, parseMappedAmount } from './csv.amount'
-import { normalizeBankTransactionId } from '../normalization/bankId'
+import { trustedId } from '../normalization/bankId'
 import { normalizeTransactionDate } from '../normalization/date'
 import type { CsvEncoding } from '../utils/encoding'
 import { columnRole, isAggregateRowMarker, isBalanceColumn, monetaryColumnIssue, type ColumnRole } from './csv.columns'
@@ -9,7 +9,7 @@ import { identifyFormat } from './detector'
 
 export { parseMappedAmount } from './csv.amount'
 
-/** Configuração transitória. Não gravar na tabela templates do backup v1. */
+/** Configuração transitória. Não gravar na tabela templates. */
 export type GenericImportTemplate = Omit<ImportTemplate, 'id' | 'name'> & {
   bankName: string
   encoding?: CsvEncoding
@@ -21,10 +21,7 @@ export type GenericImportTemplate = Omit<ImportTemplate, 'id' | 'name'> & {
 const dateFormats: ImportDateFormat[] = ['dd/MM/yyyy', 'MM/dd/yyyy', 'yyyy-MM-dd']
 const decimals: DecimalSeparator[] = [',', '.']
 
-export function trustedId(value: string) {
-  const id = normalizeBankTransactionId(value)
-  return id && !/^(?:n\/?d|none|undefined|0+([.,-]0+)+)$/i.test(id) ? id : undefined
-}
+export { trustedId }
 
 export function validateGenericTemplate(t: Partial<GenericImportTemplate>, csv?: CsvInspection): CsvIssue[] {
   const errors: CsvIssue[] = []

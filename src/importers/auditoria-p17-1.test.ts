@@ -2,8 +2,10 @@
 // Usa somente CSVs fictícios e o fake-indexeddb configurado pelo Vitest do projeto.
 // Os casos com falha expressam o comportamento esperado após a correção.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { fileHash } from '../utils/fileHash'
 import { buildSummaryAnalytics } from '../analytics/summary'
 import { db } from '../db/db'
+import { createAccount, createInstitution } from '../db/repositories/accounts.repo'
 import { clearAll } from '../db/repositories/transactions.repo'
 import { runImportPipeline } from '../pipeline/import.pipeline'
 import { createFinanceStore, financeStore } from '../stores/financeStore.svelte'
@@ -18,18 +20,12 @@ const template: GenericImportTemplate = {
   negativeMeansOutflow: true,
 }
 const header = 'Data;Descrição;Valor'
-const withId: GenericImportTemplate = {
-  ...template,
-  trustedBankId: { column: 'ID', institutionId: 'banco-teste', accountId: 'conta-A' },
-}
 
 async function importCsv(fileId: string, csv: string, mapping: GenericImportTemplate) {
-  const bytes = new TextEncoder().encode(csv)
-  const digest = await crypto.subtle.digest('SHA-256', bytes)
-  const hash = Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, '0')).join('')
+  const hash = await fileHash(csv)
   return runImportPipeline({
     file: {
-      id: fileId, name: fileId + '.csv', sourceType: 'generic',
+      id: fileId, name: fileId + '.csv', sourceType: 'generic', scopeId: mapping.trustedBankId?.accountId,
       uploadedAt: '2026-02-01T00:00:00.000Z', hash,
     },
     transactions: parseGenericCsv(csv, mapping),
@@ -150,7 +146,13 @@ describe('P17.1 | integridade dos registros e cabeçalho', () => {
 })
 
 describe('P17.1 | identificação de lançamentos', () => {
-  beforeEach(async () => { await clearAll() })
+  let withId: GenericImportTemplate
+  beforeEach(async () => {
+    await clearAll()
+    const bank = await createInstitution(template.bankName, null)
+    const account = await createAccount(bank.id, 'Conta A', null)
+    withId = { ...template, trustedBankId: { column: 'ID', institutionId: bank.id, accountId: account.id } }
+  })
 
   it.each(['Não informado', 'SEM IDENTIFICAÇÃO', 'Não disponível', 's/id'])(
     'preserva duas compras de mesmo valor com marcador de ID ausente %s', async id => {

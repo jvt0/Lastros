@@ -47,6 +47,16 @@ describe('detectPossibleRecurringCharges', () => {
     });
   });
 
+  it('combina meses do Inter e Nubank e mantém uma série genérica sem conta em separado', () => {
+    const native = monthlyDates.map((date, i) => makeTx(date, 1_000, { source: i === 1 ? 'inter' : 'nubank' }));
+    const generic = monthlyDates.map(date => makeTx(date, 1_000, {
+      id: 'gen-' + date, fileId: 'generico', source: 'generic',
+    }));
+    const result = detectPossibleRecurringCharges([...native, ...generic]);
+    expect(result.charges.map(charge => charge.occurrenceCount)).toEqual([3, 3]);
+    expect(result.totalMonthlyUnits).toBe(2_000n);
+  });
+
   it('aceita até cinco dias e 5% da mediana, reutilizando as descrições e contrapartes normalizadas', () => {
     const result = detectPossibleRecurringCharges([
       makeTx('2026-01-10', 950, { description: 'Plano mensal #123' }),

@@ -1,3 +1,6 @@
+import { indexFileScopes, UNSCOPED } from '../domain/scope'
+import { fileHash } from '../utils/fileHash'
+import { readCatalog } from '../db/repositories/accounts.repo'
 import { liveQuery } from 'dexie'
 import { readGeneration, renewGeneration } from '../db/generation'
 import { nanoid } from 'nanoid'
@@ -38,12 +41,6 @@ export interface ArquivoView {
   status: 'ok' | 'warn' | 'err'
 }
 
-async function sha256(text: string): Promise<string> {
-  const data = new TextEncoder().encode(text)
-  const buf = await crypto.subtle.digest('SHA-256', data)
-  return Array.from(new Uint8Array(buf), (byte) => byte.toString(16).padStart(2, '0')).join('')
-}
-
 function hasCompatibleAmount(tx: Transaction): boolean {
   return Number.isSafeInteger(tx.amountInUnits) && tx.amountInUnits > 0 &&
     tx.currency === 'BRL' && tx.precision === 2 &&
@@ -65,8 +62,9 @@ function txToView(tx: Transaction): TransacaoView {
   }
 }
 
-function fileToView(file: ImportedFile): ArquivoView {
-  const source = file.sourceType === 'inter' ? 'Inter' : file.sourceType === 'nubank' ? 'Nubank' : 'Genérico'
+function fileToView(file: ImportedFile, accountNames?: ReadonlyMap<string, string>): ArquivoView {
+  const source = file.sourceType === 'inter' ? 'Inter' : file.sourceType === 'nubank' ? 'Nubank'
+    : accountNames?.get(file.scopeId) ?? 'Genérico · Conta não confirmada'
   const { rowCount, validRowCount, ignoredRowCount, possibleDuplicateCount } = file
   const lines = `${rowCount} ${rowCount === 1 ? 'linha' : 'linhas'}`
   const accepted = `${validRowCount} ${validRowCount === 1 ? 'nova' : 'novas'}`
@@ -86,6 +84,8 @@ function errorMessage(error: unknown): string {
 }
 
 export function createFinanceStore() {
+  let fileScopes = $state.raw(indexFileScopes([]))
+  let catalogSnapshot = $state.raw<Awaited<ReturnType<typeof readCatalog>>>()
   let rawTransactions = $state.raw<Transaction[]>([])
   let classifications = $state.raw(emptyClassifications())
   const transactions = $derived(classifications.transactions.size || classifications.counterparties.size
@@ -119,7 +119,7 @@ export function createFinanceStore() {
   // As transações aninhadas dos repositórios compartilham a transação Dexie
   // externa. A restauração não pode ocorrer entre a conferência e a escrita.
   function write<T>(operation: () => Promise<T>, allTables = false) {
-    const tables = allTables ? db.tables : [db.settings, db.files, db.transactions]
+    const tables = allTables ? db.tables : [db.settings, db.files, db.transactions, db.accounts, db.institutions]
     return db.transaction('rw', tables, async () => {
       await assertCurrent()
       return operation()
@@ -166,13 +166,18 @@ export function createFinanceStore() {
 
   async function loadData(): Promise<void> {
     try {
-      const [txs, files, rules, current] = await db.transaction('r', [db.transactions, db.files, db.settings], () =>
-        Promise.all([db.transactions.toArray(), db.files.toArray(), readClassifications(), readGeneration()])
+      const [txs, files, rules, current, catalog] = await db.transaction('r', [db.transactions, db.files, db.settings, db.accounts, db.institutions], () =>
+        Promise.all([db.transactions.toArray(), db.files.toArray(), readClassifications(), readGeneration(), readCatalog()])
       )
       if (initialLoading) generation = current
       else assertGeneration(current)
       const incompatibleCount = txs.filter(tx => !hasCompatibleAmount(tx)).length
-      arquivos = files.map(fileToView)
+      catalogSnapshot = catalog
+      fileScopes = indexFileScopes(files)
+      const institutions = new Map(catalog.institutions.map(item => [item.id, item.name]))
+      const accountNames = new Map(catalog.accounts.map(item =>
+        [item.id, [institutions.get(item.institutionId), item.name].filter(Boolean).join(' · ')]))
+      arquivos = files.map(file => fileToView(file, accountNames))
       if (incompatibleCount > 0) {
         classifications = emptyClassifications()
         rawTransactions = []
@@ -210,14 +215,15 @@ export function createFinanceStore() {
     }
   }
 
-  async function updateClassification(target: ClassificationTarget, rule: ClassificationRule) {
+  async function updateClassification(target: ClassificationTarget, rule: ClassificationRule, original?: ClassificationRule) {
     if (loading || dataError) throw new Error('Aguarde a leitura da base local.')
     const clean = normalizeRule(rule)
+    const field = target.kind === 'transaction' ? 'transactions' : 'counterparties'
+    const expected = original ?? classifications[field].get(target.id) ?? {}
     loading = true
     try {
-      await write(() => saveClassification(target, clean))
+      await write(() => saveClassification(target, clean, expected))
       // Só refletir a mudança depois do commit, sem reler todos os extratos.
-      const field = target.kind === 'transaction' ? 'transactions' : 'counterparties'
       const rules = new Map(classifications[field])
       if (Object.keys(clean).length) rules.set(target.id, clean)
       else rules.delete(target.id)
@@ -254,6 +260,8 @@ export function createFinanceStore() {
       if (dataError) {
         // A gravação foi confirmada. Não exponha dados da base substituída.
         arquivos = []
+        fileScopes = indexFileScopes([])
+        catalogSnapshot = undefined
         rawTransactions = []
         classifications = emptyClassifications()
       }
@@ -285,19 +293,21 @@ export function createFinanceStore() {
             id: nanoid(),
             name: file.name,
             sourceType: source,
-            hash: await sha256(text.replace(/^\uFEFF/, '').replace(/\r/g, '')),
+            hash: await fileHash(text),
             uploadedAt: new Date().toISOString(),
           }
 
           saving = true
           const result = await write(() => runImportPipeline({
             file: importedFile,
+            expectedGeneration: generation,
             transactions,
             options: { dateFormat: 'dd/MM/yyyy' },
           }))
           // O resultado pode ser exibido mesmo se a releitura da base falhar.
           arquivos = [...arquivos, fileToView({
             ...importedFile,
+            scopeId: UNSCOPED,
             rowCount: result.totalCount,
             validRowCount: result.newCount,
             ignoredRowCount: result.duplicateCount,
@@ -321,8 +331,25 @@ export function createFinanceStore() {
     }
   }
 
-  // Executar dentro de write(). Os extratos são imutáveis após a importação.
-  // Basta consultar suas chaves e as regras normalizadas, sem reler os CSVs.
+  // A decisão de remover um extrato usa a conta e a instituição exibidas.
+  // Releia apenas esse vínculo na transação de exclusão.
+  async function assertFileCurrent(fileId: string) {
+    const file = await db.files.get(fileId)
+    const shown = arquivos.find(item => item.id === fileId)
+    if (!file || !shown || file.name !== shown.nome || file.scopeId !== fileScopes.get(fileId))
+      rejectStaleView()
+    if (file.scopeId === UNSCOPED) return
+
+    const previous = catalogSnapshot?.accounts.find(item => item.id === file.scopeId)
+    const account = await db.accounts.get(file.scopeId)
+    if (!previous || !account || previous.name !== account.name || previous.institutionId !== account.institutionId)
+      rejectStaleView()
+    const institution = await db.institutions.get(account.institutionId)
+    const original = catalogSnapshot?.institutions.find(item => item.id === account.institutionId)
+    if (!original || !institution || original.name !== institution.name) rejectStaleView()
+  }
+
+  // Executar dentro de write(), sem reler os lançamentos dos CSVs.
   async function assertDeletionCurrent(fileId?: string) {
     const [ids, current] = await Promise.all([db.files.toCollection().primaryKeys(), readClassifications()])
     const persisted = new Set(ids)
@@ -332,7 +359,8 @@ export function createFinanceStore() {
       JSON.stringify(current.counterparties.get(id)) === JSON.stringify(classifications.counterparties.get(id))
 
     if (fileId === undefined) {
-      if (persisted.size !== arquivos.length || arquivos.some(file => !persisted.has(file.id))
+      if (JSON.stringify(await readCatalog()) !== JSON.stringify(catalogSnapshot)
+        || persisted.size !== arquivos.length || arquivos.some(file => !persisted.has(file.id))
         || current.transactions.size !== classifications.transactions.size
         || current.counterparties.size !== classifications.counterparties.size) rejectStaleView()
       for (const id of current.transactions.keys()) if (!sameTransaction(id)) rejectStaleView()
@@ -340,7 +368,7 @@ export function createFinanceStore() {
       return
     }
 
-    if (!persisted.has(fileId) || !arquivos.some(file => file.id === fileId)) rejectStaleView()
+    await assertFileCurrent(fileId)
     if (dataError && (current.transactions.size || current.counterparties.size)) rejectStaleView()
 
     const groups = new Set<string>()
@@ -395,6 +423,8 @@ export function createFinanceStore() {
       classifications = emptyClassifications()
       rawTransactions = []
       arquivos = []
+      fileScopes = indexFileScopes([])
+      catalogSnapshot = { institutions: [], accounts: [] }
       falhasDeImportacao = []
       dataError = null
       return true
@@ -416,6 +446,8 @@ export function createFinanceStore() {
     get stale() { return stale },
     get transacoes() { return transacoes },
     get transactions() { return transactions },
+    get hasCatalog() { return !!catalogSnapshot?.institutions.length || !!catalogSnapshot?.accounts.length },
+    get fileScopes() { return fileScopes },
     get classifications() { return classifications },
     classificationDraft,
     updateClassification,

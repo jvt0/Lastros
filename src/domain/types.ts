@@ -10,7 +10,12 @@ export type DecimalSeparator = ',' | '.';
 
 export type RawTransactionData = Record<string, string>;
 
+export type Institution = { id: string; name: string };
+export type Account = { id: string; institutionId: string; name: string };
+
 export type ImportedFile = {
+  /** ID da conta genérica confirmada, ou UNSCOPED para origens sem vínculo. */
+  scopeId: string;
   id: string;
   name: string;
   sourceType: SourceType;

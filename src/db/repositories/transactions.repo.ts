@@ -36,6 +36,8 @@ export async function clearAll(): Promise<void> {
   await db.transaction('rw', db.tables, async () => {
     await db.transactions.clear();
     await db.files.clear();
+    await db.accounts.clear();
+    await db.institutions.clear();
     await db.templates.clear();
     await db.settings.clear();
   });

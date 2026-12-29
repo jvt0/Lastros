@@ -1,6 +1,7 @@
 import { generationKey } from '../db/generation'
 import { version } from '../../package.json'
-import type { AppSetting, ImportedFile, ImportTemplate, Transaction } from '../domain/types'
+import { UNSCOPED, conflictsWithHash, FileHashConflictError, validateStoredBankScope, validateFileScope } from '../domain/scope'
+import type { Account, Institution, AppSetting, ImportedFile, ImportTemplate, Transaction } from '../domain/types'
 import { buildBankFingerprint, buildPossibleDuplicateKey, buildTransactionFingerprint } from '../domain/fingerprint'
 import { normalizeCounterparty } from '../normalization/counterparty'
 import { normalizeDescription } from '../normalization/description'
@@ -8,6 +9,8 @@ import { classificationGroup, normalizeRule, type ClassificationRule } from '../
 import { classificationPrefixes as prefixes } from '../db/repositories/classification.repo'
 
 export interface BackupData {
+  institutions: Institution[]
+  accounts: Account[]
   files: ImportedFile[]
   transactions: Transaction[]
   templates: ImportTemplate[]
@@ -15,7 +18,7 @@ export interface BackupData {
 }
 
 const format = 'lastros-backup'
-const formatVersion = 1
+const formatVersion = 2
 
 function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
@@ -133,9 +136,32 @@ function validateSettings(settings: AppSetting[], ids: Set<string>, groups: Set<
   return { defaults, exceptions }
 }
 
-function validateData(data: BackupData) {
-  fields(data, ['files', 'transactions', 'templates', 'settings'], 'Conjunto de dados')
+function validateCatalog(data: BackupData) {
+  check(Array.isArray(data.institutions) && Array.isArray(data.accounts), 'Cadastro de contas incompleto.')
+  const institutions = new Set<string>()
+  const accounts = new Map<string, Account>()
+  const validEntry = (item: Institution) => text(item.id) && /^[a-zA-Z0-9_-]{21}$/.test(item.id)
+    && text(item.name) && item.name === item.name.trim()
+  for (const institution of data.institutions) {
+    fields(institution, ['id', 'name'], 'Instituição')
+    check(validEntry(institution), 'Instituição inválida.')
+    unique(institutions, institution.id)
+  }
+  for (const account of data.accounts) {
+    fields(account, ['id', 'name', 'institutionId'], 'Conta')
+    check(validEntry(account) && !accounts.has(account.id) && institutions.has(account.institutionId),
+      'Conta inválida, duplicada ou sem instituição correspondente.')
+    accounts.set(account.id, account)
+  }
+  return accounts
+}
+
+function validateData(data: BackupData, legacy = false) {
+  const tables = ['files', 'transactions', 'templates', 'settings']
+  if (!legacy) tables.push('institutions', 'accounts')
+  fields(data, tables, 'Conjunto de dados')
   check([data.files, data.transactions, data.templates, data.settings].every(Array.isArray), 'Backup incompleto.')
+  const accounts = legacy ? new Map<string, Account>() : validateCatalog(data)
   const templates = new Set<string>()
   for (const t of data.templates) {
     fields(t, ['id', 'name', 'delimiter', 'headerRowIndex', 'dateColumn', 'amountColumn', 'creditColumn',
@@ -144,13 +170,20 @@ function validateData(data: BackupData) {
     validateTemplate(t)
   }
   const files = new Map<string, ImportedFile>()
-  const hashes = new Set<string>()
+  const hashes = new Map<string, Set<string>>()
   const counts = new Map<string, number>()
+  const fileFields = ['id', 'name', 'sourceType', 'hash', 'uploadedAt', 'rowCount', 'validRowCount',
+    'ignoredRowCount', 'possibleDuplicateCount', 'templateId', 'notes']
+  if (!legacy) fileFields.push('scopeId')
   for (const f of data.files) {
-    fields(f, ['id', 'name', 'sourceType', 'hash', 'uploadedAt', 'rowCount', 'validRowCount',
-      'ignoredRowCount', 'possibleDuplicateCount', 'templateId', 'notes'], 'Extrato')
+    fields(f, fileFields, 'Extrato')
     check(typeof f.hash === 'string' && /^[0-9a-f]{64}$/.test(f.hash), 'Hash SHA-256 do extrato inválido.')
-    unique(hashes, f.hash)
+    const scope = legacy ? UNSCOPED : f.scopeId
+    if (!legacy) validateFileScope(f, accounts.get(scope))
+    const used = hashes.get(f.hash) ?? new Set<string>()
+    if (conflictsWithHash(used, scope)) throw new FileHashConflictError()
+    used.add(scope)
+    hashes.set(f.hash, used)
     check(text(f.id) && !files.has(f.id) && text(f.name) && timestamp(f.uploadedAt)
       && ['generic', 'inter', 'nubank'].includes(f.sourceType)
       && [f.rowCount, f.validRowCount, f.ignoredRowCount].every(count)
@@ -167,7 +200,10 @@ function validateData(data: BackupData) {
   for (const tx of data.transactions) {
     fields(tx, transactionFields, 'Lançamento')
     unique(ids, tx.id)
-    validateTransaction(tx, files.get(tx.fileId))
+    const file = files.get(tx.fileId)
+    validateTransaction(tx, file)
+    if (!legacy && file?.sourceType === 'generic' && tx.bankTransactionId)
+      validateStoredBankScope(file.scopeId, tx.bankTransactionId, accounts)
     counts.set(tx.fileId, (counts.get(tx.fileId) ?? 0) + 1)
     const group = classificationGroup(tx)
     if (group) groups.add(group)
@@ -205,13 +241,21 @@ export function decodeBackup(json: string) {
     throw new Error('JSON inválido ou corrompido. Selecione um backup do Lastros.')
   }
   check(record(parsed) && parsed.format === format, 'O arquivo não é um backup do Lastros.')
-  check(parsed.formatVersion === formatVersion, 'Versão de backup incompatível com este Lastros.')
+  check(parsed.formatVersion === 1 || parsed.formatVersion === formatVersion, 'Versão de backup incompatível com este Lastros.')
   fields(parsed, ['format', 'formatVersion', 'appVersion', 'generatedAt', 'data', 'checksum'], 'Backup')
   const { checksum: saved, ...payload } = parsed
   const { generatedAt, appVersion } = payload
   check(typeof generatedAt === 'string' && timestamp(generatedAt) && text(appVersion), 'Metadados de backup inválidos.')
   const data = payload.data as BackupData
-  const summary = validateData(data)
+  const legacy = parsed.formatVersion === 1
+  const summary = validateData(data, legacy)
   check(saved === checksum(payload), 'Backup alterado ou corrompido. Selecione o arquivo original.')
-  return { data, preview: { generatedAt, ...summary } }
+  // Não modificar os dados v1 antes de validar os campos, hashes globais e checksum originais.
+  const converted: BackupData = legacy
+    ? { ...data, institutions: [], accounts: [], files: data.files.map(file => ({ ...file, scopeId: UNSCOPED })) }
+    : data
+  const preview = {
+    generatedAt, ...summary, institutions: converted.institutions.length, accounts: converted.accounts.length,
+  }
+  return { data: converted, preview }
 }

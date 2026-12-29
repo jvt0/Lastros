@@ -1,3 +1,4 @@
+import { accountScope, type FileScopes } from '../domain/scope';
 import type { Transaction } from '../domain/types';
 import { descriptionKey, independentTransactions } from './independentTransactions';
 import { clusterKeyAndLabel } from './insights';
@@ -202,7 +203,7 @@ function detectBandCharge(band: Occurrence[]): PossibleRecurringCharge | null {
       b.charge.occurrenceCount - a.charge.occurrenceCount)[0]?.charge ?? null;
 }
 
-export function detectPossibleRecurringCharges(transactions: readonly Transaction[]) {
+export function detectPossibleRecurringCharges(transactions: readonly Transaction[], scopes?: FileScopes) {
   const outgoing = transactions.filter((tx) =>
     tx.direction === 'out' && tx.ownTransfer !== true &&
     tx.currency === 'BRL' && tx.precision === 2 &&
@@ -210,9 +211,11 @@ export function detectPossibleRecurringCharges(transactions: readonly Transactio
   );
 
   const groups = new Map<string, Transaction[]>();
-  for (const tx of independentTransactions(outgoing, tx => clusterKeyAndLabel(tx).key)) {
+  for (const tx of independentTransactions(outgoing, tx => clusterKeyAndLabel(tx).key, scopes)) {
     const { key } = clusterKeyAndLabel(tx);
-    const seriesKey = JSON.stringify([key, descriptionKey(tx)]);
+    // Inter e Nubank compartilham séries. A string vazia agrupa só genéricos sem conta.
+    const seriesScope = tx.source === 'generic' ? accountScope(tx, scopes) : null;
+    const seriesKey = JSON.stringify([key, descriptionKey(tx), seriesScope]);
     const group = groups.get(seriesKey) ?? [];
     group.push(tx);
     groups.set(seriesKey, group);

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte'
+  import { FileHashConflictError } from '../domain/scope'
   import { financeStore } from '../stores/financeStore.svelte'
   import type { PendingRestore } from '../db/repositories/backup.repo'
 
@@ -27,8 +28,9 @@
       } finally {
         setTimeout(() => URL.revokeObjectURL(url), 1000)
       }
-    } catch {
-      error = 'Não foi possível gerar o backup. Verifique a base local e tente novamente.'
+    } catch (cause) {
+      error = cause instanceof FileHashConflictError
+        ? cause.message : 'Não foi possível gerar o backup. Verifique a base local e tente novamente.'
     }
   }
 
@@ -83,6 +85,10 @@
     <h2 id="restore-title">Restaurar backup</h2>
     <dl>
       <dt>Gerado em</dt><dd>{new Date(info.generatedAt).toLocaleString('pt-BR')}</dd>
+      {#if info.institutions}
+        <dt>Instituições</dt><dd>{info.institutions.toLocaleString('pt-BR')}</dd>
+        <dt>Contas</dt><dd>{info.accounts.toLocaleString('pt-BR')}</dd>
+      {/if}
       <dt>Extratos</dt><dd>{info.files.toLocaleString('pt-BR')}</dd>
       <dt>Transações</dt><dd>{info.transactions.toLocaleString('pt-BR')}</dd>
       <dt>Período</dt><dd>{info.first ? date(info.first) + ' – ' + date(info.last) : 'Sem lançamentos'}</dd>

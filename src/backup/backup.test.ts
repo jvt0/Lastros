@@ -202,7 +202,7 @@ describe('backup local', () => {
 
   it('recusa JSON truncado, formato incorreto, versões incompatíveis e corrupção silenciosa', async () => {
     const backup = await fixture()
-    for (const invalid of [backup.slice(0, -1), '{}', 'null', backup.replace('"formatVersion":1', '"formatVersion":2'),
+    for (const invalid of [backup.slice(0, -1), '{}', 'null', backup.replace('"formatVersion":2', '"formatVersion":3'),
       backup.replace('teste.csv', 'outro.csv'), backup.replace('"templates":', '"omitted":')]) {
       await expect(store.inspectBackup(file(invalid))).rejects.toThrow()
     }

@@ -88,7 +88,7 @@ describe('transactions.repo', () => {
   })
 
   it('clearAll esvazia transações e arquivos simultaneamente', async () => {
-    await db.files.add({ id: 'f-clear', name: 'clear.csv', sourceType: 'inter', hash: 'h-clear',
+    await db.files.add({ id: 'f-clear', name: 'clear.csv', scopeId: '', sourceType: 'inter', hash: 'h-clear',
       uploadedAt: '2024-01-01T00:00:00.000Z', rowCount: 1, validRowCount: 1, ignoredRowCount: 0 })
     await bulkAddTransactions([makeTransaction()])
 
@@ -102,12 +102,16 @@ describe('transactions.repo', () => {
   })
 
   it('reverte todas as limpezas se uma tabela falha depois de arquivos e transações', async () => {
-    const file = { id: 'file-1', name: 'clear.csv', sourceType: 'inter' as const, hash: 'h-clear',
+    const file = { id: 'file-1', name: 'clear.csv', scopeId: '', sourceType: 'inter' as const, hash: 'h-clear',
       uploadedAt: '2024-01-01T00:00:00.000Z', rowCount: 1, validRowCount: 1, ignoredRowCount: 0 }
     const tx = makeTransaction()
     await db.files.add(file)
     await db.transactions.add(tx)
     await db.settings.add({ key: 'synthetic', value: true })
+    const institution = { id: 'i', name: 'Banco' }
+    const account = { id: 'c', name: 'Conta', institutionId: institution.id }
+    await db.institutions.add(institution)
+    await db.accounts.add(account)
 
     const failingClear = vi.spyOn(db.settings, 'clear').mockRejectedValueOnce(new Error('Falha sintética'))
     try {
@@ -115,12 +119,14 @@ describe('transactions.repo', () => {
       expect(await db.files.toArray()).toEqual([file])
       expect(await db.transactions.toArray()).toEqual([tx])
       expect(await db.settings.count()).toBe(1)
+      expect(await db.institutions.toArray()).toEqual([institution])
+      expect(await db.accounts.toArray()).toEqual([account])
     } finally {
       failingClear.mockRestore()
     }
 
     await clearAll()
-    expect(await Promise.all(db.tables.map(table => table.count()))).toEqual([0, 0, 0, 0])
+    expect(await Promise.all(db.tables.map(table => table.count()))).toEqual([0, 0, 0, 0, 0, 0])
   })
 
   it('Money Pattern: amountInUnits de 1 centavo (R$0,01) armazenado e recuperado sem drift', async () => {

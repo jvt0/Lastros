@@ -41,7 +41,9 @@
   }
 
   async function handleClearAll() {
-    if (hasRules && !window.confirm('Remover todos os extratos e apagar as classificações salvas neste navegador?')) return
+    if (financeStore.hasCatalog) {
+      if (!window.confirm('Apagar todos os extratos, classificações, instituições e contas deste navegador?')) return
+    } else if (hasRules && !window.confirm('Remover todos os extratos e apagar as classificações salvas neste navegador?')) return
     if (await financeStore.clearAll()) showToast('Base local removida')
   }
 
@@ -107,12 +109,13 @@
 
     {:else if activeTab === 'padroes'}
       {#if !financeStore.dataError}
-        <AbaPadroes transactions={financeStore.transactions} ongoUpload={() => (activeTab = 'upload')} />
+        <AbaPadroes fileScopes={financeStore.fileScopes} transactions={financeStore.transactions} ongoUpload={() => (activeTab = 'upload')} />
       {/if}
 
     {:else if activeTab === 'upload'}
       <UploadZone
         arquivos={financeStore.arquivos}
+        hasCatalog={financeStore.hasCatalog}
         onremove={handleRemove}
         onclearall={handleClearAll}
         falhas={financeStore.falhasDeImportacao}

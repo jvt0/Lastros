@@ -1,0 +1,106 @@
+{
+  "format": "lastros-backup",
+  "formatVersion": 1,
+  "appVersion": "1.1.0",
+  "generatedAt": "2026-12-29T09:09:46.915Z",
+  "data": {
+    "files": [
+      {
+        "id": "legacy",
+        "name": "antigo.csv",
+        "sourceType": "generic",
+        "hash": "85a4384863a3a63f92f6c2eaf71fa4275cc17fbf7cf46d7996404300aa639774",
+        "uploadedAt": "2024-08-01T00:00:00.000Z",
+        "templateId": "t",
+        "rowCount": 2,
+        "validRowCount": 2,
+        "ignoredRowCount": 0,
+        "possibleDuplicateCount": 0
+      }
+    ],
+    "transactions": [
+      {
+        "id": "bank:[\"generic\",\"[\\\"generic:v1\\\",\\\"inst:A\\\",\\\"conta-01\\\",\\\"003\\\"]\"]",
+        "fileId": "legacy",
+        "source": "generic",
+        "date": "2024-07-01",
+        "dateTs": 1719792000000,
+        "amountInUnits": 1,
+        "currency": "BRL",
+        "precision": 2,
+        "direction": "out",
+        "description": "Compra",
+        "descriptionNormalized": "compra",
+        "sourceRowId": "row-2",
+        "bankTransactionId": "[\"generic:v1\",\"inst:A\",\"conta-01\",\"003\"]",
+        "counterparty": "Loja",
+        "counterpartyNormalized": "loja",
+        "bankName": "Instituição Alfa",
+        "fingerprint": "bank:[\"generic\",\"[\\\"generic:v1\\\",\\\"inst:A\\\",\\\"conta-01\\\",\\\"003\\\"]\"]",
+        "possibleDuplicateKey": "[1719792000000,\"1\",\"out\"]",
+        "raw": {
+          "linhaOriginal": "01/07/2024;Compra;-0,01;Loja;003",
+          "indexNoArquivo": "2"
+        }
+      },
+      {
+        "id": "row:[\"legacy\",1719878400000,\"123\",\"in\",\"pix\",\"row-3\"]",
+        "fileId": "legacy",
+        "source": "generic",
+        "date": "2024-07-02",
+        "dateTs": 1719878400000,
+        "amountInUnits": 123,
+        "currency": "BRL",
+        "precision": 2,
+        "direction": "in",
+        "description": "Pix",
+        "descriptionNormalized": "pix",
+        "sourceRowId": "row-3",
+        "counterparty": "Loja",
+        "counterpartyNormalized": "loja",
+        "bankName": "Instituição Alfa",
+        "fingerprint": "row:[\"legacy\",1719878400000,\"123\",\"in\",\"pix\",\"row-3\"]",
+        "possibleDuplicateKey": "[1719878400000,\"123\",\"in\"]",
+        "raw": {
+          "linhaOriginal": "02/07/2024;Pix;1,23;Loja;",
+          "indexNoArquivo": "3"
+        }
+      }
+    ],
+    "settings": [
+      {
+        "key": "classification:v1:counterparty:cp:loja",
+        "value": {
+          "category": "Casa"
+        }
+      },
+      {
+        "key": "classification:v1:transaction:bank:[\"generic\",\"[\\\"generic:v1\\\",\\\"inst:A\\\",\\\"conta-01\\\",\\\"003\\\"]\"]",
+        "value": {
+          "tags": [
+            "Feira"
+          ]
+        }
+      },
+      {
+        "key": "tema",
+        "value": "claro"
+      }
+    ],
+    "templates": [
+      {
+        "id": "t",
+        "name": "Antigo",
+        "delimiter": ";",
+        "headerRowIndex": 0,
+        "dateColumn": "Data",
+        "amountColumn": "Valor",
+        "descriptionColumn": "Descrição",
+        "dateFormat": "dd/MM/yyyy",
+        "decimalSeparator": ",",
+        "negativeMeansOutflow": true
+      }
+    ]
+  },
+  "checksum": "e1f7c7d1"
+}

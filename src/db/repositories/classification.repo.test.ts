@@ -8,7 +8,7 @@ import { clearAll, deleteTransactionsByFileId } from './transactions.repo'
 
 function file(id: string): ImportedFile {
   return {
-    id, name: id + '.csv', hash: id, sourceType: 'inter', uploadedAt: '2026-01-01T12:00:00Z',
+    id, name: id + '.csv', hash: id, scopeId: '', sourceType: 'inter', uploadedAt: '2026-01-01T12:00:00Z',
     rowCount: 1, validRowCount: 1, ignoredRowCount: 0,
   }
 }
@@ -50,11 +50,22 @@ describe('persistência das classificações', () => {
   it('salvar uma regra vazia restaura a herança e remove a chave da exceção', async () => {
     await saveClassification(person, defaults)
     await saveClassification(purchase, exception)
-    await saveClassification(purchase, {})
+    await saveClassification(purchase, {}, exception)
     const saved = await readClassifications()
     expect(saved.transactions.size).toBe(0)
     expect(saved.counterparties.get(person.id)).toEqual(defaults)
     expect(await db.settings.count()).toBe(1)
+  })
+
+  it('serializa criações concorrentes e aceita intenções equivalentes após normalização', async () => {
+    const edits = [{ category: 'Casa' }, { tags: ['Viagem'] }]
+    const results = await Promise.allSettled(edits.map(rule => saveClassification(purchase, rule)))
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1)
+    expect(results.find(r => r.status === 'rejected')?.reason.message).toContain('outra aba')
+    const winner = edits[results.findIndex(r => r.status === 'fulfilled')]
+    expect((await readClassifications()).transactions.get(purchase.id)).toEqual(winner)
+    await saveClassification(purchase, winner.category ? { category: ' Casa ' } : { tags: [' Viagem '] })
+    expect((await readClassifications()).transactions.get(purchase.id)).toEqual(winner)
   })
 
   it('recusa alvos ausentes e agrupamentos por descrição sem criar regras', async () => {

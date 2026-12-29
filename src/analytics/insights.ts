@@ -1,3 +1,5 @@
+import type { FileScopes } from '../domain/scope';
+import { countPossibleDuplicates } from './possibleDuplicates';
 import type { Transaction } from '../domain/types';
 import { formatMoney } from '../utils/money';
 import { buildCounterpartyAnalytics } from './counterparties';
@@ -145,7 +147,7 @@ function buildRankedList(
   return items.slice(0, limit);
 }
 
-export function buildInsightsAnalytics(transactions: Transaction[]): InsightsAnalytics {
+export function buildInsightsAnalytics(transactions: Transaction[], scopes?: FileScopes): InsightsAnalytics {
   if (transactions.length === 0) {
     return {
       topExpenseClusters: [],
@@ -172,7 +174,7 @@ export function buildInsightsAnalytics(transactions: Transaction[]): InsightsAna
   const expenseClusters = new Map<string, ClusterAcc>();
   const incomeClusters = new Map<string, ClusterAcc>();
   const months = new Map<string, MonthlyCashflow>();
-  const duplicateKeyGroups = new Map<string, { count: number; withoutBankId: boolean }>();
+  const possibleDuplicateCount = countPossibleDuplicates(transactions, scopes);
 
   let largestOutflow: Transaction | null = null;
   let largestInflow: Transaction | null = null;
@@ -180,14 +182,6 @@ export function buildInsightsAnalytics(transactions: Transaction[]): InsightsAna
   for (const tx of transactions) {
     const units = BigInt(tx.amountInUnits);
     const isOwn = tx.ownTransfer === true;
-
-    if (tx.possibleDuplicateKey) {
-      const scopedKey = `${tx.source}:${tx.possibleDuplicateKey}`;
-      const dupGroup = duplicateKeyGroups.get(scopedKey) ?? { count: 0, withoutBankId: false };
-      dupGroup.count += 1;
-      dupGroup.withoutBankId ||= !tx.bankTransactionId;
-      duplicateKeyGroups.set(scopedKey, dupGroup);
-    }
 
     // Fluxo mensal considera lançamentos de terceiros para não inflar com transferências próprias.
     if (!isOwn) {
@@ -231,15 +225,6 @@ export function buildInsightsAnalytics(transactions: Transaction[]): InsightsAna
       } else if (!largestInflow || tx.amountInUnits > largestInflow.amountInUnits) {
         largestInflow = tx;
       }
-    }
-  }
-
-  let possibleDuplicateCount = 0;
-  for (const tx of transactions) {
-    if (!tx.possibleDuplicateKey) continue;
-    const group = duplicateKeyGroups.get(`${tx.source}:${tx.possibleDuplicateKey}`);
-    if (group && group.count > 1 && group.withoutBankId) {
-      possibleDuplicateCount += 1;
     }
   }
 

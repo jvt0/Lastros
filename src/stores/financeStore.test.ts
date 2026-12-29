@@ -345,6 +345,35 @@ describe('financeStore', () => {
     expect(financeStore.transactions[1].category).toBeUndefined()
   })
 
+  it('protege o padrão editado por outra aba mesmo após reler o store com um rascunho aberto', async () => {
+    await financeStore.processUpload(files(['nu.csv', nubank + '\n01/01/2026,-10.10,nu-1,Pix enviado - Loja']))
+    const target = { kind: 'counterparty', id: 'cp:loja' } as const
+    await financeStore.updateClassification(target, { category: 'Casa' })
+    const original = financeStore.classificationDraft(target).rule
+    const other = createFinanceStore()
+    await vi.waitFor(() => expect(other.loading).toBe(false))
+    await other.updateClassification(target, { category: 'Mercado' })
+    await financeStore.processUpload(files(['novo.csv', nubank + '\n02/01/2026,-2.10,nu-2,Pix enviado - Loja']))
+    expect(financeStore.classificationDraft(target).rule).toEqual({ category: 'Mercado' })
+    await expect(financeStore.updateClassification(target, {}, original)).rejects.toThrow('Recarregue')
+    expect(financeStore.loading).toBe(false)
+    expect(financeStore.classificationDraft(target).rule).toEqual({ category: 'Mercado' })
+    const reopened = createFinanceStore()
+    await vi.waitFor(() => expect(reopened.loading).toBe(false))
+    expect(reopened.classificationDraft(target).rule).toEqual({ category: 'Mercado' })
+  })
+
+  it('não recria uma exceção que outra aba já removeu', async () => {
+    await financeStore.processUpload(files(['nu.csv', nubank + '\n01/01/2026,-10.10,nu-1,Loja']))
+    const target = { kind: 'transaction', id: financeStore.transactions[0].id } as const
+    await financeStore.updateClassification(target, { category: null, excludedTags: ['Casa'] })
+    const other = createFinanceStore()
+    await vi.waitFor(() => expect(other.loading).toBe(false))
+    await other.updateClassification(target, {})
+    await expect(financeStore.updateClassification(target, { tags: ['Viagem'] })).rejects.toThrow('outra aba')
+    expect(await db.settings.toCollection().primaryKeys()).toEqual([generationKey])
+  })
+
   it('não mostra uma classificação se a gravação falhar e permite tentar de novo', async () => {
     await financeStore.processUpload(files(['nu.csv', nubank + '\n01/01/2026,-10.10,nu-1,Loja Modelo']))
     const target = { kind: 'transaction', id: financeStore.transactions[0].id } as const

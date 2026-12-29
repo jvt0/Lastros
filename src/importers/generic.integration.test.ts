@@ -1,28 +1,40 @@
+import { fileHash } from '../utils/fileHash'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { independentTransactions } from '../analytics/independentTransactions'
 import { buildSummaryAnalytics } from '../analytics/summary'
 import { decodeBackup } from '../backup/format'
+import legacy from '../backup/v1.fixture.json'
 import { db } from '../db/db'
+import { createAccount, createInstitution } from '../db/repositories/accounts.repo'
 import { exportBackup, prepareRestore } from '../db/repositories/backup.repo'
 import { saveClassification } from '../db/repositories/classification.repo'
 import { clearAll } from '../db/repositories/transactions.repo'
 import { buildBankFingerprint } from '../domain/fingerprint'
+import type { GenericImportTemplate } from './generic.mapping'
 import { runImportPipeline } from '../pipeline/import.pipeline'
 import { parseGenericCsv, previewGenericCsv } from './generic.parser'
 import { identifiedHeader, identifiedTemplate, signedTemplate, statement } from './generic.fixtures'
 
 const purchase = '01/07/2024;Compra;-0,01;Loja ☕;003'
 const original = identifiedHeader + '\n' + purchase
-const importFile = (index: number, text: string, template = identifiedTemplate) => runImportPipeline({
+let registeredTemplate: GenericImportTemplate
+const importFile = async (index: number, text: string, template = registeredTemplate) => runImportPipeline({
   file: {
-    id: 'file-' + index, name: 'mesmo-nome.csv', hash: String(index).padStart(64, '0'),
-    uploadedAt: '2024-08-01T00:00:00.000Z', sourceType: 'generic',
+    id: 'file-' + index, name: 'mesmo-nome.csv', hash: await fileHash(text),
+    uploadedAt: '2024-08-01T00:00:00.000Z', sourceType: 'generic', scopeId: template.trustedBankId?.accountId,
   },
   transactions: parseGenericCsv(text, template),
 })
 
 describe('compatibilidade do CSV genérico com o pipeline existente', () => {
-  beforeEach(async () => { await clearAll() })
+  beforeEach(async () => {
+    await clearAll()
+    const bank = await createInstitution(identifiedTemplate.bankName, null)
+    const account = await createAccount(bank.id, 'Principal', null)
+    registeredTemplate = {
+      ...identifiedTemplate, trustedBankId: { column: 'ID', institutionId: bank.id, accountId: account.id },
+    }
+  })
 
   it('preserva a prévia inclusive com sinal invertido e limite inteiro, sem criar modelo', async () => {
     const text = statement('-90071992547409,91', '+1.234,56', '-0,01')
@@ -61,25 +73,43 @@ describe('compatibilidade do CSV genérico com o pipeline existente', () => {
     expect((await db.transactions.toArray()).every(tx => tx.bankTransactionId === undefined)).toBe(true)
   })
 
-  it('separa instituições e contas, inclusive quando delimitadores fazem parte das chaves', async () => {
+  it('serializa identidades sem colisão mesmo com delimitadores nas chaves', () => {
     const scopes = [['A:B', 'C'], ['A', 'B:C'], ['A', 'C'], ['A', 'c']]
-    for (const [index, [institutionId, accountId]] of scopes.entries()) {
-      const result = await importFile(index + 1, original + '\n'.repeat(index), {
+    const ids = scopes.map(([institutionId, accountId]) => {
+      const [tx] = parseGenericCsv(original, {
         ...identifiedTemplate, bankName: 'Banco ' + institutionId,
         trustedBankId: { column: 'ID', institutionId, accountId },
       })
+      return buildBankFingerprint('generic', tx.bankTransactionId!)
+    })
+    expect(new Set(ids).size).toBe(4)
+    expect(ids).toContain(buildBankFingerprint('generic', '["generic:v1","A:B","C","003"]'))
+  })
+
+  it('separa as compras em quatro contas cadastradas de duas instituições', async () => {
+    const bank = await createInstitution('Banco B', null)
+    const scopes = [registeredTemplate.trustedBankId!]
+    for (const name of ['B:C', 'C', 'c']) {
+      const account = await createAccount(bank.id, name, null)
+      scopes.push({ column: 'ID', institutionId: bank.id, accountId: account.id })
+    }
+    for (const [index, trustedBankId] of scopes.entries()) {
+      const result = await importFile(index + 1, original, { ...identifiedTemplate, trustedBankId })
       expect(result).toMatchObject({ newCount: 1, duplicateCount: 0, possibleDuplicateCount: 0 })
     }
     const transactions = await db.transactions.toArray()
     expect(independentTransactions(transactions, tx => tx.description)).toHaveLength(4)
     expect(new Set(transactions.map(tx => tx.bankTransactionId)).size).toBe(4)
-    expect(transactions.map(tx => tx.id)).toContain(buildBankFingerprint('generic', '["generic:v1","A:B","C","003"]'))
+    for (const { institutionId, accountId } of scopes) {
+      const bankId = JSON.stringify(['generic:v1', institutionId, accountId, '003'])
+      expect(transactions.map(tx => tx.id)).toContain(buildBankFingerprint('generic', bankId))
+    }
   })
 
   it('deduplica sobreposição confiável mesmo com descrição, posição e nome de exibição diferentes', async () => {
     await importFile(1, original)
     const overlap = [identifiedHeader, purchase.replace('003', '3'), purchase.replace('Compra', 'Nova descrição')].join('\n')
-    expect(await importFile(2, overlap, { ...identifiedTemplate, bankName: 'Novo nome' }))
+    expect(await importFile(2, overlap, { ...registeredTemplate, bankName: 'Novo nome' }))
       .toMatchObject({ newCount: 1, duplicateCount: 1, possibleDuplicateCount: 0 })
     expect(await db.transactions.count()).toBe(2)
   })
@@ -98,7 +128,7 @@ describe('compatibilidade do CSV genérico com o pipeline existente', () => {
     expect(await db.files.count()).toBe(1)
   })
 
-  it('backup v1 restaura identidades com e sem escopo, categoria e etiquetas', async () => {
+  it('backup restaura identidades com e sem escopo, categoria e etiquetas', async () => {
     await importFile(1, original)
     await importFile(2, statement('0,10'), signedTemplate)
     const [tx] = await db.transactions.toArray()
@@ -111,5 +141,23 @@ describe('compatibilidade do CSV genérico com o pipeline existente', () => {
     await clearAll()
     await (await prepareRestore(json, current)).commit()
     expect(decodeBackup(await exportBackup(current)).data).toEqual(snapshot)
+  })
+
+  it('mantém ID opaco anterior ao cadastro em um backup v2 com contas locais', async () => {
+    const { data } = decodeBackup(JSON.stringify(legacy))
+    const tx = data.transactions.find(row => row.bankTransactionId)!
+    tx.bankTransactionId = '003'
+    tx.fingerprint = tx.id = buildBankFingerprint('generic', tx.bankTransactionId)
+    // Registro local legado, sem passar pelo contrato de novas importações.
+    await db.templates.bulkAdd(data.templates)
+    await db.files.bulkAdd(data.files)
+    await db.transactions.bulkAdd(data.transactions)
+    const current = async () => {}
+    const json = await exportBackup(current)
+    await clearAll()
+    await (await prepareRestore(json, current)).commit()
+    expect(await db.accounts.count()).toBe(1)
+    expect(await db.transactions.toArray()).toEqual(data.transactions)
+    expect((await db.files.get(tx.fileId))?.scopeId).toBe('')
   })
 })

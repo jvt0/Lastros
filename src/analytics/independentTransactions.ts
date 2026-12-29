@@ -1,4 +1,5 @@
-import { buildPossibleDuplicateKey } from '../domain/fingerprint';
+import type { FileScopes } from '../domain/scope';
+import { evidenceKey } from './possibleDuplicates';
 import type { Transaction } from '../domain/types';
 import { normalizeDescription } from '../normalization/description';
 
@@ -9,13 +10,13 @@ export function descriptionKey(tx: Transaction): string {
 export function independentTransactions(
   transactions: readonly Transaction[],
   groupingKey: (tx: Transaction) => string,
+  scopes?: FileScopes,
 ): Transaction[] {
   const groups = new Map<string, Transaction[]>();
   for (const tx of transactions) {
     const key = JSON.stringify([
       groupingKey(tx),
-      tx.source,
-      tx.possibleDuplicateKey || buildPossibleDuplicateKey(tx),
+      evidenceKey(tx, scopes),
     ]);
     const group = groups.get(key) ?? [];
     group.push(tx);

@@ -11,6 +11,7 @@
   let context = $state('')
   function makeDraft(rule: ClassificationRule = {}, inherited: ClassificationRule = {}) {
     return {
+      original: rule,
       defaults: inherited,
       category: rule.category === undefined ? inherited.category ?? '' : rule.category ?? '',
       override: rule.category !== undefined,
@@ -76,7 +77,7 @@
       await financeStore.updateClassification(selected, {
         category: individual && !draft.override ? undefined : draft.category.trim() || (individual ? null : undefined),
         ...draftTags(draft.tags, draft.excluded),
-      })
+      }, draft.original)
       dialog.close()
     } catch (cause) {
       draft.error = cause instanceof Error ? cause.message : 'Não foi possível salvar a classificação.'

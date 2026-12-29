@@ -7,7 +7,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Direction } from '../domain/types'
+import { genericBankId } from '../domain/scope'
 import { db } from '../db/db'
+import { createAccount, createInstitution } from '../db/repositories/accounts.repo'
 import { deleteFile, getFileByHash } from '../db/repositories/files.repo'
 import { findAll } from '../db/repositories/transactions.repo'
 import { toDisplay } from '../utils/money'
@@ -24,6 +26,15 @@ function makeFileInput(id: string, hash: string) {
     sourceType: 'generic' as const,
     hash,
     uploadedAt: new Date().toISOString(),
+  }
+}
+
+async function registeredAccount() {
+  const bank = await createInstitution('Banco', null)
+  const account = await createAccount(bank.id, 'Conta', null)
+  return {
+    file: (id: string, hash: string) => ({ ...makeFileInput(id, hash), scopeId: account.id }),
+    bankId: (id: string) => genericBankId(bank.id, account.id, id),
   }
 }
 
@@ -44,6 +55,8 @@ describe('Stress Tests: Pipeline de Importação', () => {
   beforeEach(async () => {
     await db.transactions.clear()
     await db.files.clear()
+    await db.accounts.clear()
+    await db.institutions.clear()
   })
 
   afterEach(() => {
@@ -204,20 +217,21 @@ describe('Stress Tests: Pipeline de Importação', () => {
     it('re-importa um lote de 5.000 identificadores bancários e bloqueia duplicatas', async () => {
       // Timeout estendido: fake-indexeddb é ~10× mais lento que IndexedDB nativo do browser.
       // Em produção, `anyOf(5000)` com índice nativo é sub-segundo.
+      const account = await registeredAccount()
       const TOTAL = 5_000
       const transactions: StructuredImportTransaction[] = Array.from({ length: TOTAL }, (_, i) => ({
         id: `row-${i}`,
-        bankTransactionId: `bank-${i}`,
+        bankTransactionId: account.bankId(`bank-${i}`),
         date: '2024-01-01',
         amount: i + 1,
         description: `Transacao carga ${i}`,
         direction: 'out' as Direction,
       }))
 
-      await runImportPipeline({ file: makeFileInput('load-1', 'hash-load-1'), transactions })
+      await runImportPipeline({ file: account.file('load-1', 'hash-load-1'), transactions })
 
       // Segunda importação com exatamente os mesmos dados (hash de arquivo diferente)
-      const result2 = await runImportPipeline({ file: makeFileInput('load-2', 'hash-load-2'), transactions })
+      const result2 = await runImportPipeline({ file: account.file('load-2', 'hash-load-2'), transactions })
 
       expect(result2.newCount).toBe(0)
       expect(result2.duplicateCount).toBe(TOTAL)
@@ -234,13 +248,14 @@ describe('Stress Tests: Pipeline de Importação', () => {
     it('mantém exatamente N transações únicas após N×10 importações sobrepostas', async () => {
       const UNIQUE_TX = 20
       const ROUNDS = 10
+      const account = await registeredAccount()
 
       // 20 transações com conteúdo único e determinístico
       const baseTransactions: StructuredImportTransaction[] = Array.from(
         { length: UNIQUE_TX },
         (_, i) => ({
           id: `row-${i}`,
-        bankTransactionId: `bank-${i}`,
+          bankTransactionId: account.bankId(`bank-${i}`),
           date: '2024-03-01',
           amount: (i + 1) * 10,
           description: `Transacao fixa ${i}`,
@@ -251,7 +266,7 @@ describe('Stress Tests: Pipeline de Importação', () => {
       const results = []
       for (let round = 0; round < ROUNDS; round++) {
         const result = await runImportPipeline({
-          file: makeFileInput(`round-file-${round}`, `unique-hash-${round}`),
+          file: account.file(`round-file-${round}`, `unique-hash-${round}`),
           transactions: baseTransactions,
         })
         results.push(result)
@@ -278,16 +293,17 @@ describe('Stress Tests: Pipeline de Importação', () => {
     })
 
     it('é idempotente: importar o mesmo arquivo 10 vezes (hashes diferentes) não altera o resultado', async () => {
+      const account = await registeredAccount()
       const transactions: StructuredImportTransaction[] = [
-        makeTx({ bankTransactionId: 'bank-a', amount: 777, description: 'Idempotente A' }),
-        makeTx({ bankTransactionId: 'bank-b', amount: 888, description: 'Idempotente B' }),
+        makeTx({ bankTransactionId: account.bankId('bank-a'), amount: 777, description: 'Idempotente A' }),
+        makeTx({ bankTransactionId: account.bankId('bank-b'), amount: 888, description: 'Idempotente B' }),
       ]
 
       // Simula o usuário importando arquivos "diferentes" (hashes diferentes)
       // com as mesmas transações internas — cenário real: extrato re-exportado com metadados distintos
       for (let i = 0; i < 10; i++) {
         await runImportPipeline({
-          file: makeFileInput(`idem-file-${i}`, `idem-hash-${i}`),
+          file: account.file(`idem-file-${i}`, `idem-hash-${i}`),
           transactions,
         })
       }

@@ -33,8 +33,11 @@ export async function readClassifications(): Promise<ClassificationIndex> {
   return index
 }
 
-export async function saveClassification(target: ClassificationTarget, rule: ClassificationRule): Promise<void> {
+export async function saveClassification(
+  target: ClassificationTarget, rule: ClassificationRule, original: ClassificationRule = {},
+): Promise<void> {
   const value = normalizeRule(rule)
+  const expected = normalizeRule(original)
   const key = prefixes[target.kind] + target.id
 
   await db.transaction('rw', [db.transactions, db.settings], async () => {
@@ -49,6 +52,14 @@ export async function saveClassification(target: ClassificationTarget, rule: Cla
       const tx = await db.transactions.where('counterpartyNormalized').equals(name).first()
       if (!tx || classificationGroup(tx) !== target.id) throw new Error('Contraparte não identificada.')
     }
+
+    // Compare só a chave editada, inclusive ao limpar uma regra. Duas abas
+    // que chegaram ao mesmo resultado não precisam sobrescrevê-lo.
+    const saved = await db.settings.get(key)
+    const current = JSON.stringify(saved ? normalizeRule(saved.value as ClassificationRule) : {})
+    if (current === JSON.stringify(value)) return
+    if (current !== JSON.stringify(expected))
+      throw new Error('Esta classificação mudou em outra aba. Recarregue a página antes de editar novamente.')
 
     if (Object.keys(value).length) await db.settings.put({ key, value })
     else await db.settings.delete(key)
