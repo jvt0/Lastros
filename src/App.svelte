@@ -30,11 +30,15 @@
   }
 
   // ── Handlers UploadZone → store ───────────────────────────────
+  const hasRules = $derived(financeStore.classifications.transactions.size + financeStore.classifications.counterparties.size > 0)
+
   async function handleRemove(id: string) {
+    if (hasRules && !window.confirm('Remover este extrato? Os ajustes dos lançamentos removidos e os padrões das pessoas sem outros lançamentos serão apagados.')) return
     if (await financeStore.removeFile(id)) showToast('Arquivo removido')
   }
 
   async function handleClearAll() {
+    if (hasRules && !window.confirm('Remover todos os extratos e apagar as classificações salvas neste navegador?')) return
     if (await financeStore.clearAll()) showToast('Base local removida')
   }
 

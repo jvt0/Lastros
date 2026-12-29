@@ -1,5 +1,6 @@
 import type { ImportedFile } from '../../domain/types';
 import { db } from '../db';
+import { deleteTransactionsByFileId } from './transactions.repo';
 
 export async function addFile(file: ImportedFile): Promise<string> {
   return db.files.add(file);
@@ -18,12 +19,12 @@ export async function deleteFileById(id: string): Promise<void> {
 }
 
 /**
- * Remove um arquivo e todas as suas transações em uma única transação atômica.
+ * Remove o arquivo, seus lançamentos e classificações órfãs em uma única transação.
  * Se qualquer operação falhar, nenhuma alteração é persistida (rollback automático).
  */
 export async function deleteFile(fileId: string): Promise<void> {
-  await db.transaction('rw', [db.files, db.transactions], async () => {
+  await db.transaction('rw', [db.files, db.transactions, db.settings], async () => {
     await db.files.delete(fileId);
-    await db.transactions.where('fileId').equals(fileId).delete();
+    await deleteTransactionsByFileId(fileId);
   });
 }

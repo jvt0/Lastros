@@ -5,6 +5,11 @@ import { parseNubankCsv } from '../importers/nubank.parser'
 import { normalizeFingerprintText } from '../domain/fingerprint'
 import { clearAll as dbClearAll } from '../db/repositories/transactions.repo'
 import { deleteFile } from '../db/repositories/files.repo'
+import { readClassifications, saveClassification } from '../db/repositories/classification.repo'
+import {
+  classifyTransaction, emptyClassifications, classificationGroup, inheritedRule, normalizeRule,
+  type ClassificationTarget, type ClassificationRule,
+} from '../analytics/classification'
 import { db } from '../db/db'
 import type { ImportedFile, SourceType, Transaction } from '../domain/types'
 
@@ -17,6 +22,8 @@ export interface TransacaoView {
   valorEmCentavos: number
   banco_origem: string
   propria: boolean
+  category?: string
+  tags?: string[]
 }
 
 export interface ArquivoView {
@@ -58,6 +65,8 @@ function txToView(tx: Transaction): TransacaoView {
     valorEmCentavos: tx.direction === 'in' ? tx.amountInUnits : -tx.amountInUnits,
     banco_origem: tx.bankName ?? tx.source,
     propria: tx.ownTransfer ?? false,
+    category: tx.category,
+    tags: tx.tags,
   }
 }
 
@@ -82,8 +91,12 @@ function errorMessage(error: unknown): string {
 }
 
 export function createFinanceStore() {
-  let transacoes = $state<TransacaoView[]>([])
-  let rawTransactions = $state<Transaction[]>([])
+  let rawTransactions = $state.raw<Transaction[]>([])
+  let classifications = $state.raw(emptyClassifications())
+  const transactions = $derived(classifications.transactions.size || classifications.counterparties.size
+    ? rawTransactions.map(tx => classifyTransaction(tx, classifications))
+    : rawTransactions)
+  const transacoes = $derived(transactions.map(txToView))
   let arquivos = $state<ArquivoView[]>([])
   let falhasDeImportacao = $state<ArquivoView[]>([])
   let loading = $state(true)
@@ -93,23 +106,58 @@ export function createFinanceStore() {
 
   async function loadData(): Promise<void> {
     try {
-      const [txs, files] = await db.transaction('r', [db.transactions, db.files], () =>
-        Promise.all([db.transactions.toArray(), db.files.toArray()])
+      const [txs, files, rules] = await db.transaction('r', [db.transactions, db.files, db.settings], () =>
+        Promise.all([db.transactions.toArray(), db.files.toArray(), readClassifications()])
       )
       const incompatibleCount = txs.filter(tx => !hasCompatibleAmount(tx)).length
       arquivos = files.map(fileToView)
       if (incompatibleCount > 0) {
-        transacoes = []
+        classifications = emptyClassifications()
         rawTransactions = []
         dataError = `A base contém ${incompatibleCount} lançamento(s) com formato monetário incompatível. Os saldos e lançamentos estão indisponíveis. Os dados continuam armazenados.`
         return
       }
       const ordered = txs.sort((a, b) => b.dateTs - a.dateTs)
       rawTransactions = ordered
-      transacoes = ordered.map(txToView)
+      classifications = rules
       dataError = null
     } catch (cause) {
       dataError = `Não foi possível ler a base local. ${errorMessage(cause)}`
+    }
+  }
+
+  function classificationDraft(target: ClassificationTarget) {
+    if (target.kind === 'counterparty') {
+      return { rule: classifications.counterparties.get(target.id) ?? {}, inherited: {} as ClassificationRule, group: undefined }
+    }
+    const tx = rawTransactions.find(row => row.id === target.id)
+    if (!tx) throw new Error('Lançamento indisponível.')
+    const id = classificationGroup(tx)
+    const group = id ? {
+      target: { kind: 'counterparty', id } as const,
+      count: rawTransactions.reduce((n, row) => n + Number(classificationGroup(row) === id), 0),
+    } : undefined
+    return {
+      rule: classifications.transactions.get(tx.id) ?? {},
+      inherited: inheritedRule(tx, id ? classifications.counterparties.get(id) : undefined),
+      group,
+    }
+  }
+
+  async function updateClassification(target: ClassificationTarget, rule: ClassificationRule) {
+    if (loading || dataError) throw new Error('Aguarde a leitura da base local.')
+    const clean = normalizeRule(rule)
+    loading = true
+    try {
+      await saveClassification(target, clean)
+      // Só refletir a mudança depois do commit, sem reler todos os extratos.
+      const field = target.kind === 'transaction' ? 'transactions' : 'counterparties'
+      const rules = new Map(classifications[field])
+      if (Object.keys(clean).length) rules.set(target.id, clean)
+      else rules.delete(target.id)
+      classifications = { ...classifications, [field]: rules }
+    } finally {
+      loading = false
     }
   }
 
@@ -193,7 +241,7 @@ export function createFinanceStore() {
     error = null
     try {
       await dbClearAll()
-      transacoes = []
+      classifications = emptyClassifications()
       rawTransactions = []
       arquivos = []
       falhasDeImportacao = []
@@ -214,7 +262,10 @@ export function createFinanceStore() {
 
   return {
     get transacoes() { return transacoes },
-    get transactions() { return rawTransactions },
+    get transactions() { return transactions },
+    get classifications() { return classifications },
+    classificationDraft,
+    updateClassification,
     get arquivos() { return arquivos },
     get falhasDeImportacao() { return falhasDeImportacao },
     get loading() { return loading },

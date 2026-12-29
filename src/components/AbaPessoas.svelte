@@ -1,7 +1,12 @@
 <script lang="ts">
+  import { canClassifyGroup } from '../analytics/classification'
   import type { Transaction } from '../domain/types'
   import { buildCounterpartyAnalytics, selectCounterparties, type CounterpartySummary } from '../analytics/counterparties'
   import { formatMoney } from '../utils/money'
+  import { financeStore } from '../stores/financeStore.svelte'
+  import EditorClassificacao from './EditorClassificacao.svelte'
+  import BotaoClassificar from './BotaoClassificar.svelte'
+  import Rotulos from './Rotulos.svelte'
   import HistoricoContraparte from './HistoricoContraparte.svelte'
 
   interface Props {
@@ -11,6 +16,7 @@
 
   const { transactions, ongoUpload }: Props = $props()
 
+  let editor = $state<EditorClassificacao>()
   let search = $state('')
   let filterRecurrence = $state<'all' | 'recurring'>('all')
   let filterAccount = $state<'all' | 'third' | 'own'>('all')
@@ -73,6 +79,16 @@
     return `${sign}${formatMoney(abs, 'BRL')}`
   }
 </script>
+
+{#snippet editPerson(cp: CounterpartySummary, mobile: boolean)}
+  {#if canClassifyGroup(cp.key)}
+    <BotaoClassificar {mobile}
+      label={`Editar classificação padrão de ${cp.displayName}`}
+      onclick={() => editor?.open({ kind: 'counterparty', id: cp.key }, cp.displayName,
+        `Vale para ${cp.transactionCount === 1 ? '1 lançamento' : cp.transactionCount + ' lançamentos'} e para os próximos com o mesmo nome normalizado, inclusive em outros bancos. Ajustes individuais têm prioridade.`)}
+    />
+  {/if}
+{/snippet}
 
 {#snippet controlsContent(prefix: string)}
   <div class="tools">
@@ -137,7 +153,10 @@
 {:else}
   <section aria-label="Pessoas e empresas">
     <div class="page-head">
-      <h1 class="page-title">Pessoas e empresas</h1>
+      <div class="people-heading">
+        <h1 class="page-title">Pessoas e empresas</h1>
+        <EditorClassificacao bind:this={editor} />
+      </div>
       <p class="page-sub">
         {analytics.counterparties.length.toLocaleString('pt-BR')} {analytics.counterparties.length === 1 ? 'contraparte' : 'contrapartes'} ·
         {analytics.recurringCount.toLocaleString('pt-BR')} com mais de um lançamento
@@ -186,13 +205,16 @@
         {#each filtered as cp, index (cp.key)}
           <div class="panel person-card">
             <HistoricoContraparte {transactions} counterparty={cp}>
+              {#snippet actions()}{@render editPerson(cp, true)}{/snippet}
               {#snippet resumo()}
                 <span class="person-grid">
                   <span class="person-info">
                     <span class="person-title-row">
                       <span class="mono rank-num">#{index + 1}</span>
                       <strong class="person-name">{cp.displayName}</strong>
+                      {@render editPerson(cp, false)}
                     </span>
+                    <Rotulos value={financeStore.classifications.counterparties.get(cp.key)} />
                     <span class="person-meta">
                       <small>
                         {cp.transactionCount} {cp.transactionCount === 1 ? 'lançamento' : 'lançamentos'}
@@ -338,7 +360,7 @@
 
   .person-title-row {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: 8px;
     min-width: 0;
   }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   amountPasteText, countActiveTransactionFilters, defaultTransactionFilters, editTransactionAmount, filterAndSortTransactions, formatAmountEdit,
-  matchesTransactionValue, normalizeTransactionAmount, parseTransactionAmount, resolveTransactionValueFilter,
+  matchesClassification, matchesTransactionValue, normalizeTransactionAmount, parseTransactionAmount, resolveTransactionValueFilter,
   type TransactionFilters,
 } from './transactionFilters'
 
@@ -30,6 +30,52 @@ describe('filtros ativos de Transações', () => {
     expect(countActiveTransactionFilters(filters)).toBe(4)
     filters = defaultTransactionFilters()
     expect(countActiveTransactionFilters(filters)).toBe(0)
+  })
+})
+
+describe('filtro de rótulos', () => {
+  const row = { category: 'Alimentação', tags: ['Semana', 'Café da manhã'] }
+
+  it('inclui todos os lançamentos por padrão e limpa as duas restrições', () => {
+    const filters = defaultTransactionFilters()
+    expect(matchesClassification({}, filters.classification)).toBe(true)
+    expect(matchesClassification(row, filters.classification)).toBe(true)
+    filters.classification.category = null
+    filters.classification.tag = 'Semana'
+    expect(defaultTransactionFilters().classification).toEqual({ category: '', tag: '' })
+  })
+
+  it.each([
+    { category: null, tag: '' },
+    { category: 'Transporte', tag: '' },
+    { category: '', tag: 'Viagem' },
+    { category: 'Transporte', tag: 'Viagem' },
+  ])('conta %j como um filtro somado aos demais', classification => {
+    const filters = { ...defaultTransactionFilters(), bank: 'Inter', classification }
+    expect(countActiveTransactionFilters(filters)).toBe(2)
+  })
+
+  it('compara rótulos inteiros com a mesma normalização do cadastro', () => {
+    expect(matchesClassification(row, { category: '  ALIMENTAÇÃO ', tag: '' })).toBe(true)
+    expect(matchesClassification(row, { category: '', tag: 'Cafe\u0301  da MANHÃ' })).toBe(true)
+    expect(matchesClassification(row, { category: '', tag: 'Café' })).toBe(false)
+    expect(matchesClassification(row, { category: 'Alimenta', tag: '' })).toBe(false)
+  })
+
+  it('exige categoria e etiqueta no mesmo lançamento quando ambas estão ativas', () => {
+    const filter = { category: 'Alimentação', tag: 'Semana' }
+    expect(matchesClassification(row, filter)).toBe(true)
+    expect(matchesClassification({ category: row.category }, filter)).toBe(false)
+    expect(matchesClassification({ tags: row.tags }, filter)).toBe(false)
+    expect(matchesClassification({ ...row, category: 'Lazer' }, filter)).toBe(false)
+  })
+
+  it('permite combinar Sem categoria com uma etiqueta', () => {
+    expect(matchesClassification({}, { category: null, tag: '' })).toBe(true)
+    const filter = { category: null, tag: 'Semana' }
+    expect(matchesClassification({}, filter)).toBe(false)
+    expect(matchesClassification({ tags: row.tags }, filter)).toBe(true)
+    expect(matchesClassification(row, filter)).toBe(false)
   })
 })
 

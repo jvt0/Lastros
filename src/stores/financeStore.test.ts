@@ -194,4 +194,77 @@ describe('financeStore', () => {
     expect(csv).toContain("'=Formula Maliciosa")
     expect(csv).toContain('2025-08-15,in,450000,4500.00,BRL,Nubank,nubank,Empresa Alfa')
   })
+
+  it('preserva as linhas importadas, herda padrões e mantém exceções após reimportação e recarga', async () => {
+    const lines = [
+      '01/08/2025,-12.30,nu-a,Pix enviado - Café Alfa',
+      '02/08/2025,-23.40,nu-b,Pix enviado - Café Alfa',
+    ]
+    await financeStore.processUpload(files(['primeiro.csv', [nubank, ...lines].join('\n')]))
+    const originals = await db.transactions.toArray()
+    const originalCsv = serializeTransactionsToCsv(originals)
+    const group = { kind: 'counterparty', id: 'cp:cafe alfa' } as const
+    const target = { kind: 'transaction', id: financeStore.transactions[0].id } as const
+    const general = { category: 'Alimentação', tags: ['Família'] }
+    await financeStore.updateClassification(group, general)
+    expect(financeStore.transacoes.map(tx => tx.category)).toEqual(['Alimentação', 'Alimentação'])
+    expect(financeStore.classificationDraft(target).inherited).toEqual(general)
+    await financeStore.updateClassification(target, { category: null, tags: ['Viagem'], excludedTags: ['família'] })
+    expect(serializeTransactionsToCsv(financeStore.transactions)).toEqual(originalCsv)
+    expect(await db.transactions.toArray()).toEqual(originals)
+
+    const overlap = [nubank, lines[1], '03/08/2025,5.00,nu-c,Pix recebido - Café Alfa']
+    await financeStore.processUpload(files(['segundo.csv', overlap.join('\n')]))
+    const reopened = createFinanceStore()
+    await vi.waitFor(() => expect(reopened.initialLoading).toBe(false))
+    expect(reopened.transacoes).toMatchObject([
+      { ...general, valorEmCentavos: 500 },
+      { category: undefined, tags: ['Viagem'], valorEmCentavos: -2340 },
+      { ...general, valorEmCentavos: -1230 },
+    ])
+    await reopened.updateClassification(target, {})
+    expect(reopened.transacoes[1]).toMatchObject(general)
+    await reopened.clearAll()
+    expect(reopened.classifications.counterparties.size).toBe(0)
+    expect(reopened.classifications.transactions.size).toBe(0)
+  })
+
+  it('oferece o padrão do grupo inteiro sem misturar as exceções do lançamento', async () => {
+    await financeStore.processUpload(files(['escopos.csv', [
+      nubank,
+      '01/08/2025,-12.30,a,Pix enviado - Café Alfa',
+      '02/09/2025,23.40,b,Pix recebido - Cafe Alfa',
+      '03/09/2025,-5.00,c,Pix enviado - Café Alfa Sul',
+      '04/09/2025,-1.00,d,Pix enviado - Não identificado',
+    ].join('\n')]))
+    const target = { kind: 'transaction', id: financeStore.transactions[3].id } as const
+    const unknown = { ...target, id: financeStore.transactions[0].id }
+    expect(financeStore.classificationDraft(unknown).group).toBeUndefined()
+    const exception = { category: null, tags: ['Local'], excludedTags: ['Casa'] }
+    await financeStore.updateClassification(target, exception)
+    const { group } = financeStore.classificationDraft(target)
+    expect(group).toEqual({ count: 2, target: { kind: 'counterparty', id: 'cp:cafe alfa' } })
+    if (!group) throw new Error('Grupo ausente')
+    expect(financeStore.classificationDraft(group.target).rule).toEqual({})
+    const standard = { category: 'Mercado', tags: ['Casa', 'Centro'] }
+    await financeStore.updateClassification(group.target, standard)
+    expect(financeStore.classificationDraft(target)).toMatchObject({ rule: exception, inherited: standard })
+    expect(financeStore.classificationDraft(group.target)).toMatchObject({ rule: standard, group: undefined })
+    expect(financeStore.transactions[3]).toMatchObject({ category: undefined, tags: ['Centro', 'Local'] })
+    expect(financeStore.transactions[2]).toMatchObject(standard)
+    expect(financeStore.transactions[1].category).toBeUndefined()
+  })
+
+  it('não mostra uma classificação se a gravação falhar e permite tentar de novo', async () => {
+    await financeStore.processUpload(files(['nu.csv', nubank + '\n01/01/2026,-10.10,nu-1,Loja Modelo']))
+    const target = { kind: 'transaction', id: financeStore.transactions[0].id } as const
+    const rule = { category: 'Casa' }
+    vi.spyOn(db.settings, 'put').mockRejectedValueOnce(new Error('Falha sintética'))
+    await expect(financeStore.updateClassification(target, rule)).rejects.toThrow('Falha sintética')
+    expect(financeStore.loading).toBe(false)
+    expect(financeStore.transacoes[0].category).toBeUndefined()
+    expect(await db.settings.count()).toBe(0)
+    await financeStore.updateClassification(target, rule)
+    expect(financeStore.transacoes[0].category).toBe('Casa')
+  })
 })

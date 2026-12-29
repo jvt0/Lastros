@@ -8,9 +8,10 @@
     transactions: Transaction[]
     counterparty: CounterpartySummary
     resumo: Snippet
+    actions?: Snippet
   }
 
-  const { transactions, counterparty, resumo }: Props = $props()
+  const { transactions, counterparty, resumo, actions }: Props = $props()
   let open = $state(false)
   const history = $derived(buildCounterpartyHistory(transactions, counterparty.key))
   function preserveSelection(event: MouseEvent & { currentTarget: HTMLElement }) {
@@ -43,6 +44,7 @@
     <span class="chevron" aria-hidden="true"></span>
   </summary>
   {#if open}
+    {@render actions?.()}
     <h2>Histórico mensal</h2>
     <p>Meses com lançamentos nos extratos importados.</p>
     <table aria-label={`Histórico mensal de ${counterparty.displayName}`}>

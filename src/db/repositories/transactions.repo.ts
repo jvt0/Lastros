@@ -1,5 +1,6 @@
 import type { Transaction } from '../../domain/types';
 import { db } from '../db';
+import { removeOrphanClassifications } from './classification.repo';
 
 export async function bulkAddTransactions(transactions: Transaction[]): Promise<void> {
   await db.transactions.bulkAdd(transactions);
@@ -21,7 +22,10 @@ export async function getTransactionsByFileId(fileId: string): Promise<Transacti
 }
 
 export async function deleteTransactionsByFileId(fileId: string): Promise<void> {
-  await db.transactions.where('fileId').equals(fileId).delete();
+  await db.transaction('rw', [db.transactions, db.settings], async () => {
+    const removed = await db.transactions.where('fileId').equals(fileId).delete();
+    if (removed) await removeOrphanClassifications();
+  });
 }
 
 export async function findAll(): Promise<Transaction[]> {
