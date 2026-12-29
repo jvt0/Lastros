@@ -42,6 +42,7 @@ describe('runImportPipeline', () => {
   it('persiste o arquivo e as transações, lidando com duplicatas via banco', async () => {
     // 1. Simula um arquivo já importado anteriormente
     await addFile({
+      scopeId: '',
       id: 'old-file',
       name: 'old.csv',
       sourceType: 'nubank',
@@ -323,6 +324,7 @@ describe('runImportPipeline', () => {
 
   it('falha explicitamente quando o hash do arquivo já existe', async () => {
     await addFile({
+      scopeId: '',
       id: 'existing-file',
       name: 'existente.csv',
       sourceType: 'inter',

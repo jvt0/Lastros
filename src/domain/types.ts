@@ -10,7 +10,12 @@ export type DecimalSeparator = ',' | '.';
 
 export type RawTransactionData = Record<string, string>;
 
+export type Institution = { id: string; name: string };
+export type Account = { id: string; institutionId: string; name: string };
+
 export type ImportedFile = {
+  /** ID da conta genérica confirmada, ou UNSCOPED para origens sem vínculo. */
+  scopeId: string;
   id: string;
   name: string;
   sourceType: SourceType;
@@ -19,12 +24,16 @@ export type ImportedFile = {
   rowCount: number;
   validRowCount: number;
   ignoredRowCount: number;
+  /** Das linhas sem efeito financeiro na importação, quantas foram vinculadas. */
+  linkedRowCount?: number;
+  /** Ocorrências bancárias cuja linha principal ainda pertence a outro arquivo. */
+  linkedRows?: TransactionOccurrence[];
   possibleDuplicateCount?: number;
   templateId?: string;
   notes?: string;
 };
 
-export type Transaction = {
+export type TransactionOccurrence = {
   id: string;
   fileId: string;
   source: SourceType;
@@ -60,6 +69,14 @@ export type Transaction = {
   fingerprint: string;
   possibleDuplicateKey?: string;
   raw?: RawTransactionData;
+};
+
+export type Transaction = TransactionOccurrence & {
+  /** Origens adicionais reunidas em memória a partir dos extratos. */
+  origins?: TransactionOccurrence[];
+  /** Somente na projeção financeira, nunca na linha persistida. */
+  separateFrom?: readonly string[];
+  confirmedFiles?: readonly string[];
 };
 
 export type ImportTemplate = {

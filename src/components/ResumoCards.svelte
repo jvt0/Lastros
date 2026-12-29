@@ -7,6 +7,7 @@
     entradas: bigint
     saidas: bigint
     arquivos: number
+    pendingReview: boolean
     firstDate?: string | null
     lastDate?: string | null
   }
@@ -17,6 +18,7 @@
     entradas,
     saidas,
     arquivos,
+    pendingReview,
     firstDate = null,
     lastDate = null,
   }: Props = $props()
@@ -54,6 +56,9 @@
   <div class="page-head">
     <h1 class="page-title">Visão geral</h1>
     <p class="page-sub">{periodSubtitle}</p>
+    {#if pendingReview}
+      <p class="page-sub">Os totais podem incluir duplicidades. Revise as movimentações em Importar.</p>
+    {/if}
   </div>
 
   <div class="summary-grid">

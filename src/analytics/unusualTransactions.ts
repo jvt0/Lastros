@@ -1,3 +1,4 @@
+import type { FileScopes } from '../domain/scope';
 import type { Direction, Transaction } from '../domain/types';
 import { resolveGroupingKey } from './counterparties';
 import { independentTransactions } from './independentTransactions';
@@ -51,7 +52,7 @@ function compareText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-export function detectUnusualTransactions(transactions: readonly Transaction[]): UnusualTransaction[] {
+export function detectUnusualTransactions(transactions: readonly Transaction[], scopes?: FileScopes): UnusualTransaction[] {
   const identified = new Map<Transaction, { key: string; label: string }>();
   for (const tx of transactions) {
     if (tx.ownTransfer === true || tx.currency !== 'BRL' || tx.precision !== 2 ||
@@ -61,7 +62,7 @@ export function detectUnusualTransactions(transactions: readonly Transaction[]):
   }
 
   const groups = new Map<string, Transaction[]>();
-  for (const tx of independentTransactions([...identified.keys()], tx => identified.get(tx)!.key)) {
+  for (const tx of independentTransactions([...identified.keys()], tx => identified.get(tx)!.key, scopes)) {
     const key = JSON.stringify([identified.get(tx)!.key, tx.direction]);
     const group = groups.get(key) ?? [];
     group.push(tx);

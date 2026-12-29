@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { FileScopes } from '../domain/scope'
   import type { Transaction } from '../domain/types'
   import {
     buildInsightsAnalytics,
@@ -6,6 +7,7 @@
     type PatternRankItem,
   } from '../analytics/insights'
   import { buildSummaryAnalytics } from '../analytics/summary'
+  import { buildCategorySummary } from '../analytics/categorySummary'
   import { detectPossibleRecurringCharges } from '../analytics/recurringCharges'
   import { detectUnusualTransactions } from '../analytics/unusualTransactions'
   import {
@@ -20,10 +22,11 @@
 
   interface Props {
     transactions: Transaction[]
+    fileScopes: FileScopes
     ongoUpload: () => void
   }
 
-  const { transactions, ongoUpload }: Props = $props()
+  const { transactions, fileScopes, ongoUpload }: Props = $props()
 
   let periodPreset = $state<PeriodPreset>('all')
   let customStart = $state('')
@@ -50,9 +53,10 @@
   )
 
   const periodSummary = $derived(buildSummaryAnalytics(filteredTransactions))
-  const insights = $derived(buildInsightsAnalytics(filteredTransactions))
-  const recurringCharges = $derived(detectPossibleRecurringCharges(filteredTransactions))
-  const unusualTransactions = $derived(detectUnusualTransactions(transactions))
+  const categories = $derived(buildCategorySummary(filteredTransactions))
+  const insights = $derived(buildInsightsAnalytics(filteredTransactions, fileScopes))
+  const recurringCharges = $derived(detectPossibleRecurringCharges(filteredTransactions, fileScopes))
+  const unusualTransactions = $derived(detectUnusualTransactions(transactions, fileScopes))
   const visibleUnusual = $derived(filterTransactionsByPeriod(unusualTransactions, resolvedPeriod))
 
   function formatHistoricalMedian(twiceMedian: bigint): string {
@@ -435,6 +439,26 @@
                   </strong>
                 </div>
               </div>
+            {/if}
+
+            {#if categories}
+              <details class="category-breakdown">
+                <summary class="insight-row">
+                  <span class="insight-left">
+                    <strong class="insight-title">Saídas por categoria</strong>
+                    <span class="insight-desc">Maior categoria · <span class="insight-entity">{categories.leader.category}</span></span>
+                  </span>
+                  <strong class="mono insight-val val-red">{formatMoney(categories.leader.amountUnits, 'BRL')}</strong>
+                </summary>
+                <dl>
+                  {#each categories.rows as row (row.category)}
+                    <div class="category-line">
+                      <dt>{row.category ?? 'Sem categoria'}</dt>
+                      <dd class="mono">{formatMoney(row.amountUnits, 'BRL')}</dd>
+                    </div>
+                  {/each}
+                </dl>
+              </details>
             {/if}
 
             {#if insights.structured.topExpenseConcentration}
@@ -1092,6 +1116,46 @@
     white-space: nowrap;
   }
 
+  .category-breakdown {
+    border-bottom: 1px solid var(--border);
+    overflow-wrap: anywhere;
+  }
+
+  .category-breakdown summary.insight-row {
+    list-style: none;
+    padding-top: 13px;
+    border: 0;
+    cursor: pointer;
+  }
+
+  .category-breakdown summary::-webkit-details-marker { display: none; }
+
+  .category-breakdown .insight-title::after {
+    content: '';
+    display: inline-block;
+    margin: 0 0 3px 9px;
+    width: 6px;
+    height: 6px;
+    border: solid var(--muted);
+    border-width: 0 1px 1px 0;
+    transform: rotate(45deg);
+  }
+
+  .category-breakdown[open] .insight-title::after { transform: rotate(225deg); }
+  .category-breakdown .insight-val { max-width: 60%; white-space: normal; text-align: right; }
+  .category-breakdown dl { padding-bottom: 10px; }
+
+  .category-line {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 13px;
+    padding: 4px 0;
+  }
+
+  .category-line dt { color: var(--muted); }
+  .category-line dd { text-align: right; }
+
   .mobile-only {
     display: none;
   }
@@ -1213,6 +1277,11 @@
   }
 
   @media (max-width: 359px) {
+    .category-breakdown .insight-val {
+      max-width: 100%;
+      text-align: left;
+    }
+
     .insight-row {
       flex-direction: column;
     }

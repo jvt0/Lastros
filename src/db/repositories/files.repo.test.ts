@@ -8,7 +8,7 @@ function makeImportedFile(overrides: Partial<ImportedFile> = {}): ImportedFile {
   return {
     id: 'file-1',
     name: 'extrato.csv',
-    sourceType: 'inter',
+    scopeId: '', sourceType: 'inter',
     hash: 'hash-1',
     uploadedAt: '2024-03-15T10:00:00.000Z',
     rowCount: 10,

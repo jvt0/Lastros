@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte'
   import Header from './components/Header.svelte'
   import Tabs, { type TabId } from './components/Tabs.svelte'
   import ResumoCards from './components/ResumoCards.svelte'
@@ -11,8 +12,11 @@
   import { summarizeAmounts } from './utils/money'
   import { buildSummaryAnalytics } from './analytics/summary'
 
+  onMount(financeStore.watchGeneration)
+
   // ── Navegação ─────────────────────────────────────────────────
   let activeTab = $state<TabId>('transacoes')
+  let importPending = $state(false)
 
   // ── Métricas derivadas do store real ──────────────────────────
   const totalTransacoes = $derived(financeStore.transacoes.length)
@@ -30,17 +34,25 @@
   }
 
   // ── Handlers UploadZone → store ───────────────────────────────
+  const hasRules = $derived(financeStore.classifications.transactions.size + financeStore.classifications.counterparties.size > 0)
+
+  const hasDecisions = $derived(financeStore.suspendedPairs > 0 || financeStore.overlapHistory.length > 0)
+
   async function handleRemove(id: string) {
+    if ((hasRules || hasDecisions) && !window.confirm('Remover este extrato? Movimentações presentes em outros extratos serão mantidas. Ajustes e decisões sem vínculos serão apagados.')) return
     if (await financeStore.removeFile(id)) showToast('Arquivo removido')
   }
 
   async function handleClearAll() {
+    if (financeStore.hasCatalog) {
+      if (!window.confirm('Apagar todos os extratos, decisões, classificações, instituições e contas deste navegador?')) return
+    } else if ((hasRules || hasDecisions) && !window.confirm('Remover todos os extratos e apagar as decisões e classificações deste navegador?')) return
     if (await financeStore.clearAll()) showToast('Base local removida')
   }
 
-  function handleExportCsv() {
+  async function handleExportCsv() {
     try {
-      const exported = exportLocalBackup(financeStore.transactions)
+      const exported = exportLocalBackup(await financeStore.transactionsForCsv())
       if (exported > 0) {
         showToast(`${exported.toLocaleString('pt-BR')} transações exportadas em CSV`)
       }
@@ -53,22 +65,48 @@
 <Header
   {totalTransacoes}
   totalArquivos={financeStore.arquivos.length}
-  showStatus={!financeStore.initialLoading && !financeStore.dataError}
-  canExport={!financeStore.dataError && financeStore.transactions.length > 0}
+  showStatus={!financeStore.stale && !financeStore.initialLoading && !financeStore.dataError}
+  canExport={!financeStore.loading && !financeStore.stale && !financeStore.dataError && financeStore.transactions.length > 0}
   onexport={handleExportCsv}
 />
 
 <main class="shell">
   <Tabs active={activeTab} onchange={(tab) => (activeTab = tab)} />
 
-  {#if financeStore.dataError}
+  {#if !financeStore.stale && financeStore.dataError}
     <div class="feedback-error" role="alert">{financeStore.dataError}</div>
   {/if}
-  {#if financeStore.error}
+  {#if !financeStore.stale && !financeStore.dataError && financeStore.suspendedPairs}
+    <div class="feedback-error" role="alert">
+      Há horários ou saldos incompatíveis em sobreposições anteriores.
+      Pares suspensos e contados separadamente — {financeStore.suspendedPairs}.
+      Desfaça essas uniões para retomar a revisão e gerar um backup.
+      <button type="button" disabled={financeStore.loading} onclick={() => {
+        if (window.confirm('Desfazer as uniões suspensas e manter os lançamentos separados?'))
+          void financeStore.undoConflicts()
+      }}>Desfazer uniões incompatíveis</button>
+    </div>
+  {/if}
+  {#if !financeStore.stale && !financeStore.dataError && financeStore.ownershipConflict}
+    <div class="feedback-error" role="alert">
+      Os extratos divergem sobre a titularidade. Cada movimentação conta uma vez.
+      Usamos a origem principal do ID bancário ou, sem ID, a primeira linha por chave.
+      Transferências próprias ficam fora dos totais de terceiros.
+      {#if financeStore.manualOwnershipConflict}
+        Confira as decisões anteriores em Importar.
+      {/if}
+    </div>
+  {/if}
+  {#if !financeStore.stale && financeStore.error}
     <div class="feedback-error" role="alert">{financeStore.error}</div>
   {/if}
 
-  {#if !financeStore.initialLoading}
+  {#if financeStore.stale}
+    <div class="feedback-error" role="alert">
+      A base local mudou em outra aba. Recarregue a página para acessar os dados atuais.
+      <button type="button" onclick={() => window.location.reload()}>Recarregar</button>
+    </div>
+  {:else if !financeStore.initialLoading}
     {#if activeTab === 'transacoes'}
       {#if !financeStore.dataError}
         {#if totalTransacoes > 0}
@@ -78,6 +116,7 @@
             entradas={summary.incoming}
             saidas={summary.outgoing}
             arquivos={financeStore.arquivos.length}
+            pendingReview={financeStore.overlaps.length > 0}
             firstDate={analyticsSummary.firstDate}
             lastDate={analyticsSummary.lastDate}
           />
@@ -95,18 +134,25 @@
 
     {:else if activeTab === 'padroes'}
       {#if !financeStore.dataError}
-        <AbaPadroes transactions={financeStore.transactions} ongoUpload={() => (activeTab = 'upload')} />
+        <AbaPadroes fileScopes={financeStore.fileScopes} transactions={financeStore.transactions} ongoUpload={() => (activeTab = 'upload')} />
       {/if}
 
-    {:else if activeTab === 'upload'}
-      <UploadZone
-        arquivos={financeStore.arquivos}
-        onremove={handleRemove}
-        onclearall={handleClearAll}
-        falhas={financeStore.falhasDeImportacao}
-        loading={financeStore.loading}
-        onfiles={financeStore.processUpload}
-      />
+    {/if}
+
+    {#if activeTab === 'upload' || importPending}
+      <div hidden={activeTab !== 'upload'}>
+        <UploadZone
+          bind:pending={importPending}
+          arquivos={financeStore.arquivos}
+          hasCatalog={financeStore.hasCatalog}
+          onremove={handleRemove}
+          onclearall={handleClearAll}
+          falhas={financeStore.falhasDeImportacao}
+          loading={financeStore.loading}
+          onfiles={financeStore.processUpload}
+          onreview={showToast}
+        />
+      </div>
     {/if}
   {/if}
 

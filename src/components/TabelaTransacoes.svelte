@@ -1,6 +1,14 @@
 <script lang="ts">
   import type { TransacaoView } from '../stores/financeStore.svelte'
-  import { countActiveTransactionFilters, defaultTransactionFilters, filterAndSortTransactions } from '../analytics/transactionFilters'
+  import EditorClassificacao from './EditorClassificacao.svelte'
+  import FiltroClassificacao from './FiltroClassificacao.svelte'
+  import BotaoClassificar from './BotaoClassificar.svelte'
+  import Rotulos from './Rotulos.svelte'
+  import { distinctLabels } from '../analytics/classification'
+  import {
+    countActiveTransactionFilters, defaultTransactionFilters, filterAndSortTransactions,
+    hasClassificationFilter, matchesClassification,
+  } from '../analytics/transactionFilters'
   import FiltroOrdenacao from './FiltroOrdenacao.svelte'
   import FiltroValor from './FiltroValor.svelte'
   import { formatMoney, summarizeAmounts } from '../utils/money'
@@ -13,9 +21,16 @@
   const { transacoes, ongoUpload }: Props = $props()
 
   const PAGE_SIZE = 200
+  const banks = $derived([...new Set(transacoes.map(t => t.banco_origem))].sort((a, b) => a.localeCompare(b, 'pt-BR')))
+  let editor = $state<EditorClassificacao>()
+  const categories = $derived(distinctLabels(transacoes.flatMap(tx => tx.category ? [tx.category] : []))
+    .sort((a, b) => a.localeCompare(b, 'pt-BR')))
+  const tags = $derived(distinctLabels(transacoes.flatMap(tx => tx.tags ?? []))
+    .sort((a, b) => a.localeCompare(b, 'pt-BR')))
 
   // ── Filtros ──────────────────────────────────────────────────
   let filters = $state(defaultTransactionFilters())
+  const hasLabels = $derived(categories.length > 0 || tags.length > 0 || hasClassificationFilter(filters.classification))
 
   // ── Paginação ────────────────────────────────────────────────
   let page = $state(0)
@@ -55,13 +70,18 @@
       tx.descricao.toLowerCase().includes(query))
   })
 
-  const sorted = $derived(filterAndSortTransactions(bySearch, {
+  const byClassification = $derived(hasClassificationFilter(filters.classification)
+    ? bySearch.filter(tx => matchesClassification(tx, filters.classification)) : bySearch)
+
+  const sorted = $derived(filterAndSortTransactions(byClassification, {
     value: filters.value, period: filters.period, sort: filters.sort,
   }))
 
   // ── Métricas e paginação derivadas ───────────────────────────
   const totalPages = $derived(Math.max(1, Math.ceil(sorted.length / PAGE_SIZE)))
-  const pageRows   = $derived(sorted.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE))
+  // Reclassificar a única linha da última página pode reduzir o total de páginas.
+  const visiblePage = $derived(Math.min(page, totalPages - 1))
+  const pageRows   = $derived(sorted.slice(visiblePage * PAGE_SIZE, (visiblePage + 1) * PAGE_SIZE))
   const totals     = $derived(summarizeAmounts(sorted.map(tx => tx.valorEmCentavos)))
 
   /** Converte ISO 'yyyy-MM-dd' para 'dd/MM/yyyy'. Retorna a string original se já estiver em outro formato. */
@@ -84,8 +104,16 @@
   {:else if banco === 'Inter'}
     <span class="badge b-inter">Inter</span>
   {:else}
-    <span class="badge">{banco}</span>
+    <span class="badge bank-name">{banco}</span>
   {/if}
+{/snippet}
+
+{#snippet editTransaction(tx: TransacaoView, mobile: boolean)}
+  <BotaoClassificar {mobile}
+    label={`Editar classificação de ${tx.destinatario}, ${fmtDate(tx.data)}, ${fmtSignedValue(tx.valorEmCentavos)}`}
+    onclick={() => editor?.open({ kind: 'transaction', id: tx.id }, tx.destinatario,
+      `${fmtDate(tx.data)} · ${tx.banco_origem} · ${fmtSignedValue(tx.valorEmCentavos)}`)}
+  />
 {/snippet}
 
 {#snippet filterControls(prefix: string)}
@@ -107,8 +135,7 @@
       onchange={resetPage}
     >
       <option value="">Todos os bancos</option>
-      <option value="Inter">Inter</option>
-      <option value="Nubank">Nubank</option>
+      {#each banks as bank}<option value={bank}>{bank}</option>{/each}
     </select>
 
     <select
@@ -132,6 +159,13 @@
       <option value="sim">Própria conta</option>
       <option value="nao">Terceiros</option>
     </select>
+
+    {#if hasLabels}
+      <div class="label-filter">
+        <FiltroClassificacao id="{prefix}-labels" {categories} {tags} value={filters.classification}
+          onapply={value => { filters.classification = value; resetPage() }} />
+      </div>
+    {/if}
 
     <div class="value-filter">
       <FiltroValor id="{prefix}-value" value={filters.value} onapply={(value) => { filters.value = value; resetPage() }} />
@@ -159,19 +193,19 @@
 {#snippet paginationNav()}
   {#if totalPages > 1}
     <nav class="pagination" aria-label="Paginação">
-      <button type="button" class="pb" aria-label="Página anterior" disabled={page === 0} onclick={() => page--}>&#8592;</button>
+      <button type="button" class="pb" aria-label="Página anterior" disabled={visiblePage === 0} onclick={() => page = visiblePage - 1}>&#8592;</button>
 
       {#each { length: totalPages } as _, i (i)}
-        {#if i === 0 || i === totalPages - 1 || Math.abs(i - page) <= 2}
-          <button type="button" class="pb" class:active={i === page} onclick={() => (page = i)}>
+        {#if i === 0 || i === totalPages - 1 || Math.abs(i - visiblePage) <= 2}
+          <button type="button" class="pb" class:active={i === visiblePage} onclick={() => (page = i)}>
             {i + 1}
           </button>
-        {:else if Math.abs(i - page) === 3}
+        {:else if Math.abs(i - visiblePage) === 3}
           <span class="pi">…</span>
         {/if}
       {/each}
 
-      <button type="button" class="pb" aria-label="Próxima página" disabled={page === totalPages - 1} onclick={() => page++}>&#8594;</button>
+      <button type="button" class="pb" aria-label="Próxima página" disabled={visiblePage === totalPages - 1} onclick={() => page = visiblePage + 1}>&#8594;</button>
     </nav>
   {/if}
 {/snippet}
@@ -194,13 +228,14 @@
       <path d="M3 7h7l2 2h9v11H3zM12 16v-5m-3 3 3-3 3 3"/>
     </svg>
     <h1 class="empty-title">Nenhum extrato carregado</h1>
-    <p class="empty-sub">Importe extratos CSV do Inter ou Nubank para visualizar e analisar suas transações.</p>
+    <p class="empty-sub">Importe extratos em CSV para visualizar e analisar suas transações.</p>
     <button type="button" class="empty-btn" onclick={ongoUpload}>
       Adicionar extratos
     </button>
   </div>
 {:else}
-  <section aria-label="Lista de transações">
+  <section aria-label="Lista de transações" tabindex="-1">
+    <EditorClassificacao bind:this={editor} />
     <div class="section-header">
       <h2 class="section-title">Transações</h2>
       <small class="section-count">
@@ -267,7 +302,13 @@
                       <span class="badge b-own">própria</span>
                     {/if}
                   </td>
-                  <td class="desc-cell" title={tx.descricao}>{tx.descricao}</td>
+                  <td class="desc-cell">
+                    <div class="desc-line">
+                      <span class="desc-text" title={tx.descricao}>{tx.descricao}</span>
+                      {@render editTransaction(tx, false)}
+                    </div>
+                    <Rotulos value={tx} />
+                  </td>
                   <td>{@render bancoBadge(tx.banco_origem)}</td>
                   <td class="mono val-cell {tx.valorEmCentavos >= 0 ? 'val-pos' : 'val-neg'}">
                     {fmtSignedValue(tx.valorEmCentavos)}
@@ -304,6 +345,7 @@
             </summary>
             <div class="tx-details">
               <p class="tx-desc">{tx.descricao}</p>
+              <Rotulos value={tx} />
               <div class="tx-badges">
                 <span class="badge tipo-{tx.tipo}">{tx.tipo === 'entrada' ? 'Entrada' : 'Saída'}</span>
                 {@render bancoBadge(tx.banco_origem)}
@@ -311,6 +353,7 @@
                   <span class="badge b-own">Própria conta</span>
                 {/if}
               </div>
+              {@render editTransaction(tx, true)}
             </div>
           </details>
         {/each}
@@ -321,6 +364,8 @@
 {/if}
 
 <style>
+  .bank-name { white-space: normal; overflow-wrap: anywhere; max-width: 100%; color: var(--blue); background: #7cb4f814 }
+  .tools select[aria-label="Banco"] { max-width: min(210px, 100%); text-overflow: ellipsis }
   .section-header {
     display: flex;
     align-items: baseline;
@@ -380,6 +425,8 @@
       flex: 0 0 134px;
       width: 134px;
     }
+
+    .label-filter { flex: 0 0 120px; }
 
     .value-filter {
       flex: 0 0 144px;
@@ -522,6 +569,16 @@
   .desc-cell {
     color: var(--muted);
     max-width: 320px;
+  }
+
+  .desc-line {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .desc-text {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -530,6 +587,14 @@
   .val-cell {
     font-weight: 700;
     font-size: 14px;
+  }
+
+  /* Reserve espaço para o valor quando os rótulos ocuparem mais linhas. */
+  @media (760px < width <= 1000px) {
+    .tx-table th,
+    .tx-table td { padding-inline: 8px; }
+    .desc-cell { max-width: clamp(90px, calc(100vw - 660px), 260px); }
+    .cp-cell { min-width: 105px; }
   }
 
   /* ── Visibilidade Desktop vs Mobile ── */
@@ -616,7 +681,7 @@
     }
 
     .mobile-filters[open] .chevron {
-      transform: rotate(180deg);
+      transform: rotateX(180deg);
     }
 
     .chevron {
@@ -679,6 +744,7 @@
     }
 
     .tx-sub {
+      overflow-wrap: anywhere;
       font-size: 12px;
       color: var(--muted);
       line-height: 1.3;
@@ -709,7 +775,7 @@
     }
 
     .tx-item[open] .tx-chevron {
-      transform: rotate(180deg);
+      transform: rotateX(180deg);
     }
 
     .tx-details {

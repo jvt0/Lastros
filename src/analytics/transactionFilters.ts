@@ -1,10 +1,15 @@
 import { parseBrlAmount } from '../normalization/amount'
+import { labelKey } from './classification'
 import { isDateInPeriod, resolvePeriodRange, type PeriodSelection } from './period'
+
+// Categoria vazia aceita todas. null seleciona apenas lançamentos sem categoria.
+export type ClassificationFilter = { category: string | null; tag: string }
 
 export type TransactionFilters = {
   bank: string
   type: string
   account: string
+  classification: ClassificationFilter
   value: TransactionValueFilter | null
   search: string
   sort: TransactionSort
@@ -27,7 +32,31 @@ export function defaultTransactionOrder(): TransactionOrder {
 }
 
 export function defaultTransactionFilters(): TransactionFilters {
-  return { bank: '', type: '', account: '', value: null, search: '', ...defaultTransactionOrder() }
+  return {
+    bank: '', type: '', account: '', value: null, search: '',
+    classification: defaultClassificationFilter(), ...defaultTransactionOrder(),
+  }
+}
+
+export function defaultClassificationFilter(): ClassificationFilter {
+  return { category: '', tag: '' }
+}
+
+export function hasClassificationFilter(filter: ClassificationFilter): boolean {
+  return filter.category !== '' || filter.tag !== ''
+}
+
+export function matchesClassification(
+  row: { category?: string; tags?: string[] }, filter: ClassificationFilter,
+): boolean {
+  if (filter.category === null) {
+    if (row.category) return false
+  } else if (filter.category && labelKey(row.category ?? '') !== labelKey(filter.category)) {
+    return false
+  }
+  if (!filter.tag) return true
+  const key = labelKey(filter.tag)
+  return row.tags?.some(tag => labelKey(tag) === key) ?? false
 }
 
 const brazilianAmount = /^(?:\d+|\d{1,3}(?:\.\d{3})+)(?:,\d{0,2})?$/
@@ -138,6 +167,7 @@ export function countActiveTransactionFilters(filters: TransactionFilters): numb
   return Number(filters.bank !== defaults.bank) +
     Number(filters.type !== defaults.type) +
     Number(filters.account !== defaults.account) +
+    Number(hasClassificationFilter(filters.classification)) +
     Number(filters.value !== defaults.value) +
     Number(filters.search.trim() !== defaults.search) +
     Number(filters.sort !== defaults.sort) +

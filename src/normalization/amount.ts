@@ -7,7 +7,6 @@ export type NormalizedAmount = {
   direction: Direction;
 };
 
-// Future: generic CSV import may pass explicit decimal separator/config.
 export function parseMonetaryAmount(value: MonetaryInput): number {
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) {
@@ -147,18 +146,24 @@ function normalizeSingleSeparatorNumber(value: string, separator: ',' | '.'): st
 export function parseBrlAmount(
   value: MonetaryInput,
   decimalSeparator?: ',' | '.',
+  // undefined preserva as convenções nativas. null proíbe agrupamento.
+  thousandsSeparator?: ',' | '.' | null,
 ): { decimal: string; signedUnits: number } {
   const text = String(value).trim();
   const brazilian = /^[+-]?(?:\d+|\d{1,3}(?:\.\d{3})+)(?:,\d{1,2})?$/;
   const decimalPoint = /^[+-]?\d+(?:\.\d{1,2})?$/;
   const groupedDecimalPoint = /^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?$/;
 
+  if (thousandsSeparator !== undefined && (!decimalSeparator || thousandsSeparator === decimalSeparator)) {
+    throw new Error('Separadores decimal e de milhar devem ser distintos.');
+  }
   let decimal: string;
   if (decimalSeparator !== ',' && decimalPoint.test(text)) {
     decimal = text;
-  } else if (decimalSeparator !== '.' && brazilian.test(text)) {
+  } else if (decimalSeparator !== '.' && brazilian.test(text) &&
+      (thousandsSeparator !== null || !text.includes('.'))) {
     decimal = text.replace(/\./g, '').replace(',', '.');
-  } else if (!decimalSeparator && groupedDecimalPoint.test(text)) {
+  } else if ((!decimalSeparator || thousandsSeparator === ',') && groupedDecimalPoint.test(text)) {
     decimal = text.replace(/,/g, '');
   } else {
     throw new Error('Valor inválido. Use o formato monetário do extrato, com até duas casas decimais.');
