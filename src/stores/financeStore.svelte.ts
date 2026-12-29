@@ -111,11 +111,13 @@ export function createFinanceStore() {
   let stale = $state(false)
   let pendingCheck = false
 
+  function rejectStaleView(): never {
+    stale = true
+    throw new Error('A base local mudou em outra aba. Recarregue esta página.')
+  }
+
   function assertGeneration(current: string | null) {
-    if (stale || current !== generation) {
-      stale = true
-      throw new Error('A base local mudou em outra aba. Recarregue esta página.')
-    }
+    if (stale || current !== generation) rejectStaleView()
   }
 
   async function assertCurrent() {
@@ -324,12 +326,56 @@ export function createFinanceStore() {
     }
   }
 
+  // Executar dentro de write(). Os extratos são imutáveis após a importação.
+  // Basta consultar suas chaves e as regras normalizadas, sem reler os CSVs.
+  async function assertDeletionCurrent(fileId?: string) {
+    const [ids, current] = await Promise.all([db.files.toCollection().primaryKeys(), readClassifications()])
+    const persisted = new Set(ids)
+    const sameTransaction = (id: string) =>
+      JSON.stringify(current.transactions.get(id)) === JSON.stringify(classifications.transactions.get(id))
+    const sameGroup = (id: string) =>
+      JSON.stringify(current.counterparties.get(id)) === JSON.stringify(classifications.counterparties.get(id))
+
+    if (fileId === undefined) {
+      if (persisted.size !== arquivos.length || arquivos.some(file => !persisted.has(file.id))
+        || current.transactions.size !== classifications.transactions.size
+        || current.counterparties.size !== classifications.counterparties.size) rejectStaleView()
+      for (const id of current.transactions.keys()) if (!sameTransaction(id)) rejectStaleView()
+      for (const id of current.counterparties.keys()) if (!sameGroup(id)) rejectStaleView()
+      return
+    }
+
+    if (!persisted.has(fileId) || !arquivos.some(file => file.id === fileId)) rejectStaleView()
+    if (dataError && (current.transactions.size || current.counterparties.size)) rejectStaleView()
+
+    const groups = new Set<string>()
+    for (const tx of rawTransactions) {
+      if (tx.fileId !== fileId) continue
+      if (!sameTransaction(tx.id)) rejectStaleView()
+      const group = classificationGroup(tx)
+      if (group) groups.add(group)
+    }
+    for (const group of groups) if (!sameGroup(group)) rejectStaleView()
+
+    // Outra aba pode ter removido o último extrato que preservaria um padrão compartilhado.
+    if (current.counterparties.size && arquivos.some(file => !persisted.has(file.id))) {
+      for (const tx of rawTransactions) {
+        if (persisted.has(tx.fileId)) continue
+        const group = classificationGroup(tx)
+        if (group && groups.has(group) && current.counterparties.has(group)) rejectStaleView()
+      }
+    }
+  }
+
   async function removeFile(id: string): Promise<boolean> {
     if (loading) return false
     loading = true
     error = null
     try {
-      await write(() => deleteFile(id))
+      await write(async () => {
+        await assertDeletionCurrent(id)
+        await deleteFile(id)
+      })
       arquivos = arquivos.filter(file => file.id !== id)
       await loadData()
       return true
@@ -347,6 +393,7 @@ export function createFinanceStore() {
     error = null
     try {
       generation = await write(async () => {
+        await assertDeletionCurrent()
         await dbClearAll()
         return renewGeneration()
       }, true)

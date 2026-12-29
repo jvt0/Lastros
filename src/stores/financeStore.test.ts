@@ -146,6 +146,80 @@ describe('financeStore', () => {
     expect(financeStore.transacoes).toEqual([])
   })
 
+  describe('exclusões com duas abas', () => {
+    const first = ['a.csv', nubank + '\n01/08/2025,-10.00,a,Pix enviado - Loja Alfa'] as [string, string]
+    const second = ['b.csv', nubank + '\n02/08/2025,-15.00,b,Pix enviado - Loja Beta'] as [string, string]
+    const group = { kind: 'counterparty', id: 'cp:loja alfa' } as const
+
+    async function openTab() {
+      const tab = createFinanceStore()
+      await vi.waitFor(() => expect(tab.loading).toBe(false))
+      return tab
+    }
+
+    async function expectBlocked(tab: typeof financeStore, fileId?: string) {
+      const before = await Promise.all(db.tables.map(table => table.toArray()))
+      expect(tab.stale).toBe(false)
+      expect(await (fileId ? tab.removeFile(fileId) : tab.clearAll())).toBe(false)
+      expect(tab.stale).toBe(true)
+      expect(tab.error).toContain('Recarregue')
+      expect(await Promise.all(db.tables.map(table => table.toArray()))).toEqual(before)
+    }
+
+    it.each(['individual', 'padrão'])('protege a classificação nova do tipo %s', async kind => {
+      await financeStore.processUpload(files(first))
+      const other = await openTab()
+      const target = kind === 'padrão' ? group : { kind: 'transaction' as const, id: other.transactions[0].id }
+      await financeStore.updateClassification(target, { category: 'Casa', tags: ['Feira'] })
+      await expectBlocked(other, other.arquivos[0].id)
+    })
+
+    it.each(['extrato', 'base'])('detecta uma troca de etiqueta sem mudar a contagem ao excluir %s', async scope => {
+      await financeStore.processUpload(files(first))
+      await financeStore.updateClassification(group, { category: 'Casa', tags: ['Feira'] })
+      const other = await openTab()
+      await financeStore.updateClassification(group, { category: 'Casa', tags: ['Mercado'] })
+      await expectBlocked(other, scope === 'extrato' ? other.arquivos[0].id : undefined)
+    })
+
+    it('protege uma exceção alterada sem mudança de chave', async () => {
+      await financeStore.processUpload(files(first))
+      const tx = { kind: 'transaction', id: financeStore.transactions[0].id } as const
+      await financeStore.updateClassification(tx, { category: null, excludedTags: ['A'] })
+      const other = await openTab()
+      await financeStore.updateClassification(tx, { category: null, excludedTags: ['B'] })
+      await expectBlocked(other, other.arquivos[0].id)
+    })
+
+    it('não limpa extratos recém-importados ou substituídos com a mesma contagem', async () => {
+      await financeStore.processUpload(files(first))
+      const a = await openTab()
+      const b = await openTab()
+      await financeStore.processUpload(files(second))
+      await expectBlocked(a)
+      await financeStore.removeFile(b.arquivos[0].id)
+      await expectBlocked(b)
+    })
+
+    it('protege o padrão que perderia o último vínculo após remoção em outra aba', async () => {
+      await financeStore.processUpload(files(first, ['b.csv', second[1].replace('Beta', 'Alfa')]))
+      await financeStore.updateClassification(group, { tags: ['Casa'] })
+      const other = await openTab()
+      await financeStore.removeFile(other.arquivos[0].id)
+      await expectBlocked(other, other.arquivos[1].id)
+    })
+
+    it('permite remover um extrato independente de mudanças em outro', async () => {
+      await financeStore.processUpload(files(first))
+      const other = await openTab()
+      await financeStore.processUpload(files(second))
+      await financeStore.updateClassification({ kind: 'counterparty', id: 'cp:loja beta' }, { tags: ['Feira'] })
+      expect(await other.removeFile(other.arquivos[0].id)).toBe(true)
+      expect(other.stale).toBe(false)
+      expect(other.transactions).toMatchObject([{ tags: ['Feira'] }])
+    })
+  })
+
   it('avisa sobre uma base legada sem apresentar totais parciais ou alterar registros', async () => {
     const legacy = {
       id: 'legacy', amount: 4.50, dateTs: Date.UTC(2025, 7, 1), direction: 'out', fingerprint: 'legacy',

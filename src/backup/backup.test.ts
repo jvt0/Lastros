@@ -2,9 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildSummaryAnalytics } from '../analytics/summary'
 import { generationKey } from '../db/generation'
 import { db } from '../db/db'
-import { createFinanceStore, financeStore as store } from '../stores/financeStore.svelte'
+import { createFinanceStore } from '../stores/financeStore.svelte'
 import { decodeBackup, type BackupData } from './format'
 
+let store: ReturnType<typeof createFinanceStore>
 const header = 'Data,Valor,Identificador,Descrição'
 const expense = '01/08/2025,-12.31,nu-a,Pix enviado - Mercado Alfa'
 const csv = [header, expense, '02/09/2025,23.45,nu-b,Pix recebido - Mercado Alfa'].join('\n')
@@ -27,8 +28,9 @@ async function fixture() {
 
 describe('backup local', () => {
   beforeEach(async () => {
+    store = createFinanceStore()
     await vi.waitFor(() => expect(store.loading).toBe(false))
-    await store.clearAll()
+    expect(await store.clearAll()).toBe(true)
   })
   afterEach(() => vi.restoreAllMocks())
 
@@ -193,6 +195,8 @@ describe('backup local', () => {
     await expect(store.exportBackup()).rejects.toThrow('andamento')
     await saving
     expect(store.dataError).toContain('Falha de leitura')
+    expect(await store.clearAll()).toBe(false)
+    expect(store.stale).toBe(true)
     expect(await db.transactions.count()).toBe(2)
   })
 
