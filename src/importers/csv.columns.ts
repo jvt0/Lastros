@@ -95,3 +95,11 @@ export function isDateSample(value: string) {
 export function isAmountSample(value: string) {
   return /^(?:[+-]?(?:R\$\s*)?|R\$\s*[+-])\d[\d.,]*$/.test(value)
 }
+
+export const isBalanceLabel = (s: string) => /^(saldo anterior|saldo do dia|s a l d o|saldo)$/.test(normalizeFingerprintText(s))
+
+// Exceção já aceita em XLSX para nomes como “Pix para Saldo Serviços”.
+export function isPaymentToBalanceName(value: string) {
+  const label = normalizeFingerprintText(value)
+  return /^.+\b(?:para|de|a) saldo .+/.test(label) && !/^(?:saldo|total|subtotal)\b/.test(label)
+}

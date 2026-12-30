@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import type { Transaction } from '../domain/types'
-  import { balanceUnits, sourceLine, timeOfDay } from '../overlap/detection'
+  import { detailStamp, balanceUnits, sourceLine, timeOfDay } from '../overlap/detection'
   import type { HistoryGroup, ReviewGroup, ReviewPair } from '../overlap/review'
   import { financeStore } from '../stores/financeStore.svelte'
   import { formatMoney } from '../utils/money'
@@ -138,6 +138,7 @@
   {@const balance = balanceUnits(tx)}
   <div class="occurrence">
     <div class="detail">
+      {#if detailStamp(tx)}<span>Detalhes · {detailStamp(tx)}</span>{/if}
       <span><b>{side}</b>{line ? ' · Linha ' + line : ''}{time ? ' · ' + time : ''}</span>
       {#if balance !== undefined}<span>Saldo <span class="mono">{formatMoney(balance, 'BRL')}</span></span>{/if}
     </div>

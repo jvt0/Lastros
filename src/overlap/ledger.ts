@@ -2,7 +2,7 @@ import type { ClassificationIndex } from '../analytics/classification'
 import type { ImportedFile, Transaction } from '../domain/types'
 import { trustedId } from '../normalization/bankId'
 import { indexFileScopes } from '../domain/scope'
-import { balanceUnits, compatibleSources, compatibleOccurrences, timeForComparison } from './detection'
+import { detailStamp, balanceUnits, compatibleSources, compatibleOccurrences, timeForComparison } from './detection'
 
 export const decisionsKey = 'lastros:overlap:v1'
 export type Edge = [leftId: string, rightId: string, leftFile: string, rightFile: string, promotedBankId?: string]
@@ -126,7 +126,7 @@ export function confirmedComponents(rows: readonly Transaction[], decisions: rea
 // O ID identifica suas próprias reexportações. Ao incluir outra identidade
 // por decisão manual, toda hora e saldo conhecidos precisam ser compatíveis.
 export function consistentEvidence(all: readonly Transaction[]) {
-  return distinct(all, balanceUnits) <= 1 && distinct(all, timeForComparison) <= 1
+  return distinct(all, balanceUnits) <= 1 && distinct(all, timeForComparison) <= 1 && distinct(all, detailStamp) <= 1
 }
 
 export class EvidenceConflict extends Error {

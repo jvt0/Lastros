@@ -45,6 +45,7 @@ export interface TransacaoView {
   tipo: 'entrada' | 'saida'
   destinatario: string
   descricao: string
+  original?: string
   valorEmCentavos: number
   banco_origem: string
   propria: boolean
@@ -73,6 +74,8 @@ function txToView(tx: Transaction): TransacaoView {
     tipo: tx.direction === 'in' ? 'entrada' : 'saida',
     destinatario: tx.counterparty ?? tx.description,
     descricao: tx.description,
+    original: tx.raw?.lancamento ? [tx.raw.lancamento, tx.raw.detalhes,
+      tx.raw.documento && 'Documento ' + tx.raw.documento].filter(Boolean).join(' · ') : undefined,
     valorEmCentavos: tx.direction === 'in' ? tx.amountInUnits : -tx.amountInUnits,
     banco_origem: tx.bankName ?? tx.source,
     propria: tx.ownTransfer ?? false,

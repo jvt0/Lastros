@@ -30,6 +30,7 @@ export function parseInterCsv(input: string | CsvInspection, fileName?: string):
       ...fields,
       description: sanitizeDescription(`${row.historico} ${row.descricao}`),
       counterparty: sanitizeCounterparty(row.descricao),
+      ownershipEvidence: { description: row.historico, counterparty: row.descricao },
       bankName: 'Inter',
       raw: {
         ...bankRowMetadata(row, record, fileName),

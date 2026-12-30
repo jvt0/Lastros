@@ -1,8 +1,8 @@
 import { normalizeFingerprintText } from '../domain/fingerprint'
 import type { DecimalSeparator, Direction, ImportTemplate } from '../domain/types'
 import { parseBrlAmount } from '../normalization/amount'
-import { columnRole, isBalanceColumn, unitIssue } from './csv.columns'
-import type { CsvIssue } from './csv.inspection'
+import { isBalanceLabel, columnRole, isBalanceColumn, unitIssue } from './csv.columns'
+import type { CsvInspection, CsvIssue } from './csv.inspection'
 
 export function parseMappedAmount(value: string, decimal: DecimalSeparator, thousands: DecimalSeparator | null) {
   // Permite o prefixo BRL sem retirar sinais, dígitos ou pontuação desconhecida.
@@ -111,4 +111,28 @@ export function amountReader(headers: readonly string[], mapping: AmountMapping)
     check(amount, cell, report)
     return amount
   }
+}
+
+export function statementSign(csv: CsvInspection, amount: string, description: string) {
+  const types = csv.headers.flatMap((h, i) =>
+    ['typeColumn', 'directionColumn'].includes(columnRole(h) ?? '') ? [i] : [],
+  )
+  if (!types.length) return ''
+  const value = csv.headers.indexOf(amount)
+  const desc = csv.headers.indexOf(description)
+  let sign: 'expense' | 'income' | '' = ''
+  for (const { cells } of csv.rows) {
+    if (isBalanceLabel(cells[desc] ?? '')) continue
+    const raw = cells[value]?.trim()
+    if (!raw || !/[1-9]/.test(raw)) return ''
+    for (const i of types) {
+      const label = normalizeFingerprintText(cells[i] ?? '')
+      if (!/^(entrada|saida|credito|debito|c|d)$/.test(label)) return ''
+      const out = /^(saida|debito|d)$/.test(label)
+      const next = raw.includes('-') === out ? 'expense' : 'income'
+      if (sign && sign !== next) return ''
+      sign = next
+    }
+  }
+  return sign
 }

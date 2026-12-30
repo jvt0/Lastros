@@ -206,6 +206,8 @@ function detectBandCharge(band: Occurrence[]): PossibleRecurringCharge | null {
 export function detectPossibleRecurringCharges(transactions: readonly Transaction[], scopes?: FileScopes) {
   const outgoing = transactions.filter((tx) =>
     tx.direction === 'out' && tx.ownTransfer !== true &&
+    // Um tipo genérico sem favorecido não identifica uma cobrança recorrente.
+    (!tx.raw?.lancamento || !!tx.counterpartyNormalized) &&
     tx.currency === 'BRL' && tx.precision === 2 &&
     Number.isSafeInteger(tx.amountInUnits) && tx.amountInUnits > 0,
   );
