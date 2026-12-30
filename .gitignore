@@ -34,3 +34,7 @@ README(1).md
 *.ofx
 *.qif
 !src/**/*.fixture.csv
+# Planilhas financeiras locais (inclusive extensões em maiúsculas)
+*.[xX][lL][sS]
+*.[xX][lL][sS][xXmMbB]
+*.[oO][dD][sS]

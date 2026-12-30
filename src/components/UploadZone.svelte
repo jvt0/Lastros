@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { openWorkbook, type Workbook, type Sheet } from '../importers/xlsx'
   import { tick } from 'svelte'
   import { inspectCsv } from '../importers/csv.inspection'
   import { identifyFormat } from '../importers/detector'
@@ -23,27 +24,52 @@
 
   let reading = $state(false)
   let picker: HTMLInputElement
-  let active = $state.raw<{ file: File; bytes: ArrayBuffer }>()
+  type Draft = { file: File; bytes: ArrayBuffer; book?: Workbook }
+  let active = $state.raw<Draft>()
+  let sheet = $state.raw<Sheet>()
+  let controller = $state.raw<AbortController>()
+  async function chooseSheet(value?: Sheet) {
+    sheet = value
+    await tick()
+    if (!value) document.getElementById('sheet-title')?.focus()
+  }
   let queue = $state.raw<File[]>([])
   let warnings = $state<string[]>([])
   const busy = $derived(loading || reading)
 
   // Só o arquivo em conferência fica em memória junto aos dados do aplicativo.
-  // Um lote misto pausa até que o usuário decida sobre cada CSV genérico.
+  // Um lote misto pausa até que o usuário decida sobre cada extrato guiado.
   async function advance(message?: string) {
     if (reading) return
     reading = true
     pending = true
     active = undefined
+    sheet = undefined
     if (message) onreview(message)
     try {
       const direct: File[] = []
-      let next: { file: File; bytes: ArrayBuffer } | undefined
+      let next: Draft | undefined
       while (queue.length) {
         const [file, ...rest] = queue
         queue = rest
+        if (/\.xlsx$/i.test(file.name)) {
+          if (direct.length) await importNative(direct.splice(0))
+          try {
+            if (file.size > 8 * 1024 ** 2) throw new Error('XLSX acima de 8 MiB. Exporte um período menor.')
+            controller = new AbortController()
+            const bytes = await file.arrayBuffer()
+            if (controller.signal.aborted) continue
+            const book = await openWorkbook(bytes, controller.signal)
+            next = { file, bytes: new ArrayBuffer(0), book }
+            if (book.sheets.length === 1) sheet = book.sheets[0]
+            break
+          } catch (e) {
+            warnings.push(file.name + ' — ' + (e as Error).message)
+          } finally { controller = undefined }
+          continue
+        }
         if (!/\.csv$/i.test(file.name)) {
-          warnings.push(file.name + ' — Selecione um arquivo CSV.')
+          warnings.push(file.name + ' — Selecione um arquivo CSV ou XLSX.')
           continue
         }
         try {
@@ -62,6 +88,7 @@
       if (direct.length) await importNative(direct)
       // O formulário captura o catálogo após a conclusão dos arquivos anteriores.
       active = next
+      if (next?.book && !sheet) await chooseSheet()
     } finally {
       reading = false
       pending = !!active
@@ -111,8 +138,8 @@
 </script>
 
 <section aria-label="Importar extratos">
-  <input id="file-upload" type="file" multiple accept=".csv" disabled={busy}
-    aria-label="Selecionar arquivos CSV" class="sr-only-input" bind:this={picker} onchange={handleFileChange} />
+  <input id="file-upload" type="file" multiple accept=".csv,.xlsx" disabled={busy}
+    aria-label="Selecionar arquivos CSV ou XLSX" class="sr-only-input" bind:this={picker} onchange={handleFileChange} />
 
   {#if warnings.length}
     <div class="panel import-feedback" role="alert">
@@ -123,15 +150,38 @@
     </div>
   {/if}
 
+  {#if controller}
+    <button type="button" onclick={() => controller?.abort()}>Cancelar leitura da planilha</button>
+  {/if}
   {#if active}
-    {#key active}
-      <ImportarGenerico file={active.file} bytes={active.bytes} remaining={queue.length}
-        {busy} onnext={advance} onreplace={() => picker.click()} onnative={retryNative} />
-    {/key}
+    {#if active.book?.hidden.length}
+      <p class="file-meta">Abas ocultas fora da importação — {active.book.hidden.join(', ')}</p>
+    {/if}
+    {#if active.book && !sheet}
+      <section class="panel sheets">
+        <h1 class="page-title" id="sheet-title" tabindex="-1">Escolha uma aba</h1>
+        <p>{active.file.name} · Importe uma aba por vez.</p>
+        {#each active.book.sheets as tab}
+          <button type="button" onclick={() => chooseSheet(tab)}>
+            <strong>{tab.name}</strong>
+            {#each tab.rows.filter(r => !r.hidden && !tab.allHidden).slice(0,2) as r}
+              <small>{r.row.filter((c,i) => !tab.hiddenCols[i]).map(c => c.value.slice(0,32)).join(' · ').slice(0,145)}</small>
+            {/each}
+          </button>
+        {/each}
+        <button type="button" onclick={() => advance()}>Cancelar</button>
+      </section>
+    {:else}
+      {#key sheet ?? active}
+        <ImportarGenerico {sheet} file={active.file} bytes={active.bytes} remaining={queue.length}
+          switchSheet={(active.book?.sheets.length ?? 0) > 1 ? () => chooseSheet() : undefined}
+          {busy} onnext={advance} onreplace={() => picker.click()} onnative={retryNative} />
+      {/key}
+    {/if}
   {:else}
   <div class="page-head">
     <h1 id="upload-title" tabindex="-1" class="page-title">Importar extratos</h1>
-    <p class="page-sub">Arquivos CSV · valores em reais</p>
+    <p class="page-sub">Arquivos CSV e XLSX · valores em reais</p>
   </div>
 
   <RevisaoExtratos {onreview} />
@@ -159,7 +209,7 @@
           {busy ? 'Processando arquivos...' : 'Selecione seus extratos'}
         </h2>
         <p class="drop-sub">
-          Arraste arquivos CSV ou toque para selecionar no dispositivo.
+          Arraste CSV e XLSX aqui ou toque para escolher arquivos.
         </p>
         <div class="drop-formats">
           <span class="badge b-inter">Inter CSV</span>
@@ -174,10 +224,10 @@
       <div class="panel how-panel">
         <h2 class="panel-heading">Como funciona</h2>
         <ol class="how-list">
-          <li><strong>Selecione ou solte</strong> um ou mais extratos em CSV.</li>
-          <li>O Lastros reconhece e importa automaticamente os formatos do <strong>Inter e Nubank</strong>.
+          <li><strong>Selecione ou solte</strong> um ou mais extratos em CSV ou XLSX.</li>
+          <li>O Lastros reconhece e importa automaticamente os CSVs nativos do <strong>Inter e Nubank</strong>.
           </li>
-          <li>Para outros bancos, escolha a conta e confira as datas, entradas e saídas antes de importar.</li>
+          <li>Para XLSX e outros CSVs, escolha a conta e confira as datas, entradas e saídas antes de importar.</li>
           <li>Uma movimentação confirmada em vários extratos conta uma vez. As demais ficam nos totais até sua revisão.</li>
           <li>Os dados ficam salvos neste navegador.</li>
           <li>As outras seções do Lastros refletem os dados importados.</li>
@@ -238,6 +288,9 @@
 </section>
 
 <style>
+  .sheets { grid-template-columns: minmax(0, 1fr); padding: 20px; display: grid; gap: 12px; overflow-wrap: anywhere }
+  .sheets button { grid-template-columns: minmax(0, 1fr); display: grid; text-align: left; min-height: 44px; white-space: normal; gap: 5px; padding: 12px }
+  .sheets small { color: var(--muted) }
   .import-feedback { margin-bottom: 16px; border-color: var(--border-hero) }
   .row-errors + .row-errors { margin-top: 10px }
   .row-errors { color: var(--red) }

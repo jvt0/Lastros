@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { documentColumn } from '../importers/xlsx'
   import type { CsvInspection, CsvOptions } from '../importers/csv.inspection'
   import { compatible, type Column, type Fields } from './csvDraft'
 
@@ -39,7 +40,7 @@
     <span>{label}</span>
     <select id={key} value={fields[key]} onchange={e => changeColumn(key, e.currentTarget.value)}>
       <option value="">{optional ? 'Não usar' : 'Selecionar'}</option>
-      {#each csv.headers.filter(h => compatible(h, key)) as header}
+      {#each csv.headers.filter(h => compatible(h, key) && !(csv.sheetName && documentColumn(h))) as header}
         <option value={header}>{header}</option>
       {/each}
     </select>
@@ -108,6 +109,7 @@
     <svg class="arrow" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
   </summary>
   <div class="mapping">
+    {#if !csv.sheetName}
     <label>
       <span>Codificação</span>
       <select id="encoding" value={csv.encoding} onchange={e => reread({ encoding: e.currentTarget.value === 'windows-1252' ? 'windows-1252' : 'utf-8' })}>
@@ -124,6 +126,7 @@
         <option value={'\t'}>Tabulação</option>
       </select>
     </label>
+    {/if}
     <label>
       <span>Linha dos títulos</span>
       <input id="headerLine" type="number" inputmode="numeric" min="1" step="1" value={(csv.headerRowIndex ?? 0) + 1}
