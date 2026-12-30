@@ -1,7 +1,7 @@
 <div align="center">
   <img src="./public/favicon.svg" alt="Lastros" width="64" height="64" />
   <h1>Lastros</h1>
-  <p>Análise de extratos bancários em CSV, diretamente no navegador.<br />Sem cadastro. Sem integração bancária. Processamento local.</p>
+  <p>Análise de extratos bancários em CSV e XLSX, diretamente no navegador.<br />Sem cadastro. Sem integração bancária. Processamento local.</p>
   <p><strong><a href="https://lastros.netlify.app/">Acessar aplicação &nearr;</a></strong></p>
 </div>
 
@@ -13,6 +13,7 @@
 
 - O Lastros importa automaticamente extratos de conta corrente do **Inter** e do **Nubank** nos formatos reconhecidos.
 - Para **outros bancos**, selecione a conta ou crie uma usando um nome de sua escolha. Confira a correspondência entre colunas, o período e os totais do arquivo antes de confirmar a importação.
+- Para **extratos XLSX**, selecione uma aba visível, informe o banco e a conta e revise a identificação sugerida das colunas. Em **Editar identificação**, ajuste as colunas e a linha dos títulos. A prévia confere o fluxo entre saldos de controle em ordem comparável antes da importação.
 - Escolha uma **categoria** e várias **etiquetas** para cada transação ou defina um padrão por contraparte. Os ajustes individuais têm prioridade. Filtre os lançamentos e veja as saídas por categoria em Análises.
 - **Visão consolidada**: consolidação de entradas, saídas, saldo líquido e volume movimentado, com filtros, busca e ordenação.
 - **Filtros**: seleção de período em Transações e Análises e filtros de valor por mínimo, máximo, valor exato ou intervalo em Transações.
@@ -35,15 +36,16 @@
 
 ## Privacidade e limitações
 
-- **Armazenamento local por origem**: os extratos são processados no cliente e gravados no **IndexedDB** do navegador, sem backend próprio nem sincronização em nuvem. Os dados ficam restritos à origem e ao perfil do navegador, podendo ser perdidos ao limpar os dados do site ou usar navegação privada.
+- **Armazenamento local por origem**: os extratos CSV e as planilhas XLSX são processados no navegador e gravados no **IndexedDB** do navegador, sem backend próprio nem sincronização em nuvem. Os dados ficam restritos à origem e ao perfil do navegador, podendo ser perdidos ao limpar os dados do site ou usar navegação privada.
 - O **backup JSON** contém dados financeiros em texto aberto. Guarde-o em local privado. A exportação CSV serve para consulta externa. Preserve também os extratos originais.
 - O importador aceita extratos em **reais (BRL)** com data, descrição e uma coluna de valor com sinal ou duas colunas separadas de crédito e débito. Alguns layouts exigem ajustes em **Editar identificação**. Se uma linha for inválida, o arquivo inteiro fica pendente. Verifique cada lançamento antes de confirmar e use a mesma conta em importações futuras.
+- A importação aceita **CSV** e layouts **XLSX** compatíveis. Arquivos XLS e XLSM, planilhas protegidas por senha ou com macros ficam fora do suporte. O leitor XLSX aceita arquivos de até 8 MiB e 32 abas e não executa fórmulas.
 - A prévia mostra os totais do arquivo antes da verificação de duplicatas. Só marque um identificador como confiável se o banco atribuir um código único e estável a cada movimentação daquela conta.
 - As sugestões de recorrência e de movimentações atípicas dependem do histórico importado. O Lastros identifica transferências próprias por padrões nas descrições bancárias.
 
 ## Stack tecnológica
 
-Svelte 5 · TypeScript · Vite · IndexedDB (Dexie) · PapaParse · Vitest
+Svelte 5 · TypeScript · Vite · IndexedDB (Dexie) · PapaParse · zip.js · saxes · Vitest
 
 ## Execução local
 
