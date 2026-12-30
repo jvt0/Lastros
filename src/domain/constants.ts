@@ -15,7 +15,9 @@ export const COUNTERPARTY_STOP_TERMS = [
 export const OWN_TRANSFER_STRONG_TERMS = [
   'transferencia entre contas',
   'transf entre contas',
-  'entre contas',
+  'transferencia entre contas proprias',
+  'transferencia de mesma titularidade',
+  'pix de mesma titularidade',
   'conta propria',
   'mesma titularidade',
 ] as const;

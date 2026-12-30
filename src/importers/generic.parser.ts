@@ -1,6 +1,8 @@
 import { normalizeFingerprintText } from '../domain/fingerprint'
 import { genericBankId } from '../domain/scope'
-import { isAggregateRowMarker } from './csv.columns'
+import { detailedStatement, joinedStatement, readDetails } from './statementDetails'
+import { reconcile, separateBalances } from './balances'
+import { isAggregateRowMarker, isPaymentToBalanceName } from './csv.columns'
 import type { Transaction } from '../domain/types'
 import { normalizeTransactionDate } from '../normalization/date'
 import type { StructuredImportTransaction } from '../pipeline/import.pipeline'
@@ -20,6 +22,7 @@ export type GenericPreviewRow = Pick<Transaction,
   precision: 2
   raw: string
   time?: string
+  original?: Record<string, string>
 }
 
 export function summarizePreview(rows: readonly GenericPreviewRow[]) {
@@ -46,8 +49,11 @@ export function previewGenericCsv(input: CsvInput, template: GenericImportTempla
 
 export function previewTable(csv: CsvInspection, template: GenericImportTemplate) {
   const rows: GenericPreviewRow[] = []
-  const errors = [...csv.errors]
-  const result = () => ({ rows, errors, totals: summarizePreview(rows) })
+  const { rows: movements, errors, balances } = separateBalances(csv, template)
+  const result = () => ({
+    rows, errors, balances, totals: summarizePreview(rows),
+    checked: errors.length ? 0 : reconcile({ rows, errors }, balances, template.amountColumn),
+  })
   if (!csv.headers.length) return result()
   const configErrors = validateGenericTemplate(template, csv)
   errors.push(...configErrors)
@@ -61,15 +67,17 @@ export function previewTable(csv: CsvInspection, template: GenericImportTemplate
   const readAmount = amountReader(csv.headers, template)
   const ids = new Map<string, number>()
   const scope = template.trustedBankId
-  for (const { cells, line, endLine, raw } of csv.rows) {
+  const detailed = template.extractDetails && !template.counterpartyColumn &&
+    detailedStatement(csv.headers) && template.descriptionColumn === csv.headers[1]
+  const joined = template.extractDetails && !template.counterpartyColumn && joinedStatement(csv, template.descriptionColumn)
+  for (const { cells, line, endLine, raw } of movements) {
     const cell = (column: string) => cells[indexes.get(column)!]
     const report: Report = (code, message, column) => errors.push({ code, line, endLine, column, message })
     const before = errors.length
     const description = cell(template.descriptionColumn)
     if (!description) report('description', 'Descrição obrigatória.', template.descriptionColumn)
     const balance = cells.findIndex((v, i) => csv.headers[i] !== scope?.column && isAggregateRowMarker(v, csv.headers[i])
-      && !(csv.sheetName && /^.+\b(?:para|de|a) saldo .+/.test(normalizeFingerprintText(v))
-        && !/^(?:saldo|total|subtotal)\b/.test(normalizeFingerprintText(v))))
+      && !(csv.sheetName && isPaymentToBalanceName(v)))
     if (balance !== -1) report('balance', 'Possível saldo ou total. Confira a linha.', csv.headers[balance])
 
     let date
@@ -94,11 +102,15 @@ export function previewTable(csv: CsvInspection, template: GenericImportTemplate
     }
     if (errors.length !== before || !date || !amount) continue
     const time = timeColumn && cell(timeColumn)
+    const parts = joined ? description.split(' · ') : []
+    const details = detailed ? readDetails(description, cells[2], cells[3]) :
+      parts.length === 2 ? readDetails(parts[0], parts[1]) : undefined
     rows.push({
       sourceLine: line, endLine, raw, ...date, ...amount, currency: 'BRL', precision: 2,
       ...(time ? { time } : {}),
-      description, bankName: template.bankName.trim(), bankTransactionId,
-      counterparty: template.counterpartyColumn ? cell(template.counterpartyColumn) || undefined : undefined,
+      description: details?.description ?? description, bankName: template.bankName.trim(), bankTransactionId,
+      counterparty: template.counterpartyColumn ? cell(template.counterpartyColumn) || undefined : details?.counterparty,
+      ...(details && { original: details.original }),
     })
   }
   errors.sort((a, b) => (a.line ?? 0) - (b.line ?? 0))
@@ -132,7 +144,10 @@ export function structuredRows(rows: GenericPreviewRow[]): StructuredImportTrans
       description: row.description,
       counterparty: row.counterparty,
       bankName: row.bankName,
-      raw: { linhaOriginal: row.raw, indexNoArquivo: String(row.sourceLine), ...(row.time ? { horario: row.time } : {}) },
+      raw: {
+        ...row.original, linhaOriginal: row.raw, indexNoArquivo: String(row.sourceLine),
+        ...(row.time ? { horario: row.time } : {}),
+      },
     }
   })
 }

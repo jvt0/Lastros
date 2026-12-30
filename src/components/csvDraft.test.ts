@@ -17,6 +17,56 @@ function draft(input: string | Uint8Array, encoding: CsvEncoding = 'utf-8') {
 }
 
 describe('Identificação do extrato', () => {
+  it.each([
+    ['30/11/2026', 'dd/MM/yyyy', '2026-11-30'],
+    ['11/30/2026', 'MM/dd/yyyy', '2026-11-30'],
+    ['05/05/2026', 'dd/MM/yyyy', '2026-05-05'],
+  ])('lê %s automaticamente quando só há uma interpretação', (raw, format, date) => {
+    const { fields, question, preview } = draft(`Data;Descrição;Valor\n${raw};Pix;-5,75`)
+    expect(fields.format).toBe(format)
+    expect(question()?.key).toBe('sign')
+    fields.sign = 'expense'
+    expect(preview()).toMatchObject({ errors: [], rows: [expect.objectContaining({ date })] })
+  })
+
+  it('pergunta sobre a primeira data com duas leituras distintas, mesmo após a linha 30', () => {
+    const rows = [...Array(31).fill('05/05/2026;Pix;-5,75'), '05/06/2026;Pix;-5,75']
+    const { question } = draft(['Data;Descrição;Valor', ...rows].join('\n'))
+    expect(question()).toMatchObject({ key: 'format', title: 'Como ler 05/06/2026?', options: [
+      ['dd/MM/yyyy', '5 de junho de 2026', 'Dia primeiro'],
+      ['MM/dd/yyyy', '6 de maio de 2026', 'Mês primeiro'],
+    ] })
+  })
+
+  it('resolve a ambiguidade com uma data inequívoca após as primeiras 30 linhas', () => {
+    const rows = [...Array(31).fill('05/06/2026;Pix;-5,75'), '11/30/2026;Pix;-5,75']
+    const { fields, question, preview } = draft(['Data;Descrição;Valor', ...rows].join('\n'))
+    expect(fields.format).toBe('MM/dd/yyyy')
+    expect(question()?.key).toBe('sign')
+    fields.sign = 'expense'
+    const result = preview()
+    expect(result.errors).toEqual([])
+    expect(result.rows.map(row => row.date)).toEqual([...Array(31).fill('2026-05-06'), '2026-11-30'])
+  })
+
+  it.each([
+    ['31/02/2026', 'Data inválida'],
+    ['11/30/2026', 'Formato de data incompatível'],
+  ])('bloqueia %s após uma data que exige dia primeiro', (raw, message) => {
+    const input = `Data;Descrição;Valor\n30/11/2026;Pix;-5,75\n${raw};Pix;-5,75`
+    const { csv, fields, question, config } = draft(input)
+    expect(suggestMapping(csv).dateFormat).toMatchObject({ candidates: [], issue: {
+      code: 'date', line: 3, column: 'Data', message: expect.stringContaining(message),
+    } })
+    expect(fields.format).toBe('')
+    expect(question()).toBeNull()
+    expect(config().messages).toContainEqual(expect.stringContaining(message))
+    for (const format of ['dd/MM/yyyy', 'MM/dd/yyyy', 'yyyy-MM-dd'] as const) {
+      Object.assign(fields, { sign: 'expense', format })
+      expect(config().template).toBeNull()
+    }
+  })
+
   it('pergunta uma coisa por vez e só libera o mapeamento após resolver todas as ambiguidades', () => {
     const { fields, question, config, preview, csv } = draft(
       'Data;Histórico;Descrição;Valor\n05/08/2026;Compra;Padaria;100\n07/08/2026;Pix;Marina;-20')

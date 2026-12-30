@@ -157,7 +157,16 @@
   {/if}
 
   <footer class="app-footer">
-    Lastros · Processamento local no navegador · Seus extratos permanecem apenas neste dispositivo.
+    <span>Lastros · Processamento local no navegador · Seus extratos permanecem apenas neste dispositivo.</span>
+    <span class="footer-credit">
+      Desenvolvido por
+      <a href="https://github.com/jvt0" target="_blank" rel="noopener noreferrer">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+          <path d="M8 0C3.58 0 0 3.58 0 8a8 8 0 0 0 5.47 7.59c.4.07.55-.17.55-.38v-1.49c-2.22.48-2.69-.94-2.69-.94-.36-.92-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.81.06 1.24.83 1.24.83.72 1.23 1.87.88 2.33.67.07-.52.28-.88.51-1.08-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.13 0 0 .67-.21 2.2.82A7.66 7.66 0 0 1 8 3.86c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.11.16 1.93.08 2.13.51.56.82 1.28.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.74.54 1.49v2.18c0 .21.14.46.55.38A8 8 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
+        </svg>
+        jvt0
+      </a>
+    </span>
   </footer>
 </main>
 
@@ -180,11 +189,35 @@
   }
 
   .app-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 16px;
     margin-top: 32px;
     padding: 20px 0 8px;
     border-top: 1px solid var(--border);
     color: var(--muted);
     font-size: 12px;
+  }
+
+  .footer-credit {
+    margin-inline-start: auto;
+    white-space: nowrap;
+  }
+
+  .footer-credit a {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .footer-credit a:hover,
+  .footer-credit a:focus-visible { color: var(--accent); }
+
+  @media (max-width: 760px) {
+    .footer-credit { margin-inline-start: 0; }
   }
 
   .toast {

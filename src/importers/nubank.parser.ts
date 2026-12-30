@@ -14,6 +14,7 @@ export function parseNubankCsv(input: string | CsvInspection, fileName?: string)
     ...fields,
     description: row.descricao,
     counterparty: sanitizeCounterparty(row.descricao),
+    ownershipEvidence: { description: row.descricao },
     bankName: 'Nubank',
     raw: bankRowMetadata(row, record, fileName),
   }));

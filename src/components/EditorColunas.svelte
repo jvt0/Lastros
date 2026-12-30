@@ -9,16 +9,17 @@
     initial: Fields
     locked: boolean
     reread: (settings: CsvOptions) => void
+    suggestFormat: (column: string) => Fields['format']
     close: () => void
   }
-  let { csv, fields = $bindable(), initial, locked, reread, close }: Props = $props()
+  let { csv, fields = $bindable(), initial, locked, reread, suggestFormat, close }: Props = $props()
   let expanded = $state(false)
   const single = $derived(fields.mode === 'single')
 
   function changeColumn(key: Column, value: string) {
     fields[key] = value
     if (key === 'amount') fields.sign = ''
-    if (key === 'date') fields.format = value === initial.date ? initial.format : ''
+    if (key === 'date') fields.format = suggestFormat(value)
     if (key === 'id') fields.trusted = false
     if (key === 'credit' || key === 'debit' || key === 'amount') {
       // Uma coluna diferente pode usar outros separadores.
@@ -40,7 +41,7 @@
     <span>{label}</span>
     <select id={key} value={fields[key]} onchange={e => changeColumn(key, e.currentTarget.value)}>
       <option value="">{optional ? 'Não usar' : 'Selecionar'}</option>
-      {#each csv.headers.filter(h => compatible(h, key) && !(csv.sheetName && documentColumn(h))) as header}
+      {#each csv.headers.filter(h => compatible(h, key) && !((csv.sheetName || initial.extractDetails) && documentColumn(h))) as header}
         <option value={header}>{header}</option>
       {/each}
     </select>
@@ -99,6 +100,9 @@
       </select>
     </label>
     {@render column('who', 'Pessoa ou empresa', true)}
+    {#if initial.extractDetails && !fields.who && fields.desc === initial.desc}
+      <label class="trust"><input type="checkbox" bind:checked={fields.extractDetails} /> Identificar pessoas e empresas nos detalhes</label>
+    {/if}
     <button type="button" class="link" onclick={() => fields = { ...initial }}>Restaurar sugestões</button>
   </div>
 {/if}

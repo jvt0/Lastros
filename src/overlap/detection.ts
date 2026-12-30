@@ -60,6 +60,12 @@ export function compatibleSources(a: Transaction, b: Transaction, scopes: FileSc
   return name !== undefined && name === bank(b, scope)
 }
 
+// Data/hora da operação no complemento, separada da data de contabilização.
+export function detailStamp(tx: Transaction) {
+  if (tx.source === 'generic' && tx.raw?.dataDetalhe && tx.raw.horaDetalhe)
+    return tx.raw.dataDetalhe + ' ' + tx.raw.horaDetalhe
+}
+
 export function compatibleOccurrences(a: Transaction, b: Transaction) {
   if (a.source !== b.source || a.dateTs !== b.dateTs || a.amountInUnits !== b.amountInUnits ||
       a.direction !== b.direction || a.currency !== b.currency || a.precision !== b.precision ||
@@ -73,6 +79,9 @@ export function compatibleOccurrences(a: Transaction, b: Transaction) {
   const otherTime = timeForComparison(b)
   if (time && otherTime && time !== otherTime) return false
 
+  const stamp = detailStamp(a)
+  const otherStamp = detailStamp(b)
+  if (stamp && otherStamp && stamp !== otherStamp) return false
   return a.counterpartyNormalized || b.counterpartyNormalized
     ? a.counterpartyNormalized === b.counterpartyNormalized
     : !!a.descriptionNormalized && a.descriptionNormalized === b.descriptionNormalized
@@ -112,6 +121,22 @@ export function detectCandidates(rows: readonly Transaction[], files: readonly I
     const hits = index.get(key) ?? new Map<string, Entry | null>()
     hits.set(file.id, hits.has(file.id) ? null : entry)
     index.set(key, hits)
+  }
+
+  // Nomes agora podem coincidir em dois Pix consecutivos. Refine apenas
+  // repetições do próprio arquivo e somente se todas tiverem data e hora.
+  // O índice principal continua disponível para ocorrências únicas sem hora.
+  for (const { entries } of statements.values()) {
+    const repeated = entries.filter(e => e.key && index.get(e.key)!.get(e.tx.fileId) === null)
+    const incomplete = new Set(repeated.filter(e => !detailStamp(e.tx)).map(e => e.key))
+    for (const entry of repeated) {
+      const { key, tx } = entry
+      if (!key || incomplete.has(key) || index.get(key)!.size > maxFilesPerKey) continue
+      const refined = JSON.stringify([key, detailStamp(tx)])
+      const hits = index.get(refined) ?? new Map<string, Entry | null>()
+      hits.set(tx.fileId, hits.has(tx.fileId) ? null : entry)
+      index.set(refined, hits)
+    }
   }
 
   for (const statement of statements.values()) {

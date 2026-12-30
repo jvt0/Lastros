@@ -30,18 +30,14 @@ export function normalizeCounterparty(value?: string | null): string | undefined
 }
 
 export function detectOwnTransfer(input: OwnTransferDetectionInput): boolean | undefined {
-  const descriptionText = normalizeCounterpartyText(input.description);
-  const counterpartyText = normalizeCounterpartyText(input.counterparty);
-  const combinedText = [descriptionText, counterpartyText].filter(Boolean).join(' ').trim();
-
-  if (!combinedText) {
-    return undefined;
-  }
-
-  if (OWN_TRANSFER_STRONG_TERMS.some((term) => combinedText.includes(term))) {
-    return true;
-  }
-
+  // Marcadores completos de operação. Nomes de empresas nunca completam
+  // uma frase iniciada na descrição, nem indicam titularidade por substring.
+  const description = normalizeFingerprintText(input.description ?? '');
+  const counterparty = normalizeFingerprintText(input.counterparty ?? '');
+  if (OWN_TRANSFER_STRONG_TERMS.some(term => description === term)) return true;
+  if (counterparty === 'conta propria' || counterparty === 'mesma titularidade') return true;
+  if (/^(?:pix (?:enviado|recebido)|transferencia|ted) [-–] conta propria$/.test(description)) return true;
+  if (/^(?:pix|transferencia|transf|ted)\b.*\s[-–·]\smesma titularidade$/.test(description)) return true;
   return undefined;
 }
 

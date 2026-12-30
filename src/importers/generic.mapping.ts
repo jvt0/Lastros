@@ -1,9 +1,10 @@
 import type { DecimalSeparator, ImportDateFormat, ImportTemplate } from '../domain/types'
-import { amountReader, parseMappedAmount } from './csv.amount'
+import { detailedStatement, joinedStatement } from './statementDetails'
+import { amountReader, statementSign, parseMappedAmount } from './csv.amount'
 import { trustedId } from '../normalization/bankId'
 import { normalizeTransactionDate } from '../normalization/date'
 import type { CsvEncoding } from '../utils/encoding'
-import { columnRole, isAggregateRowMarker, isBalanceColumn, monetaryColumnIssue, type ColumnRole } from './csv.columns'
+import { isBalanceLabel, isPaymentToBalanceName, columnRole, isAggregateRowMarker, isBalanceColumn, monetaryColumnIssue, type ColumnRole } from './csv.columns'
 import { delimiters, type CsvInspection, type CsvIssue } from './csv.inspection'
 import { identifyFormat } from './detector'
 
@@ -12,6 +13,7 @@ export { parseMappedAmount } from './csv.amount'
 /** Configuração transitória. Não gravar na tabela templates. */
 export type GenericImportTemplate = Omit<ImportTemplate, 'id' | 'name'> & {
   bankName: string
+  extractDetails?: boolean
   encoding?: CsvEncoding
   thousandsSeparator: DecimalSeparator | null
   /** Somente após confirmar unicidade e estabilidade por conta, inclusive entre extratos. */
@@ -76,6 +78,10 @@ export function validateGenericTemplate(t: Partial<GenericImportTemplate>, csv?:
     if (csv.delimiter !== t.delimiter || csv.headerRowIndex !== t.headerRowIndex || csv.encoding !== (t.encoding ?? 'utf-8')) {
       config('A configuração de leitura diverge da inspeção.')
     }
+    if (detailedStatement(csv.headers) &&
+        [id?.column, t.counterpartyColumn].includes(csv.headers[3])) {
+      config('O documento não identifica a pessoa nem o lançamento de forma única.', csv.headers[3])
+    }
     const detection = identifyFormat(csv)
     if (detection.suspectedNative || detection.sourceType === 'inter' || detection.sourceType === 'nubank') {
       errors.push({ code: 'native', line: (csv.headerRowIndex ?? 0) + 1,
@@ -86,14 +92,59 @@ export function validateGenericTemplate(t: Partial<GenericImportTemplate>, csv?:
 }
 
 function compatibleDates(samples: string[]) {
-  return dateFormats.filter(format => samples.every(value => {
-    try {
-      normalizeTransactionDate(value, format)
-      return true
-    } catch {
-      return false
+  return dateFormats.filter(format => samples.every(value => dateInFormat(value, format)))
+}
+
+function dateInFormat(value: string, format: ImportDateFormat) {
+  try {
+    return normalizeTransactionDate(value, format).date
+  } catch {
+    return undefined
+  }
+}
+
+type DateFormatSuggestion = {
+  candidates: ImportDateFormat[]
+  suggested?: ImportDateFormat
+  example?: { value: string; dates: [string, string] }
+  issue?: CsvIssue
+}
+
+export function suggestDateFormat(
+  csv: CsvInspection, column: string, nativeDate?: (line: number, index: number) => string | undefined,
+): DateFormatSuggestion {
+  const index = csv.headers.indexOf(column)
+  if (index < 0 || !csv.rows.length) return { candidates: [] }
+
+  let candidates: ImportDateFormat[] | undefined
+  let example: DateFormatSuggestion['example']
+  for (const { cells, line, endLine } of csv.rows) {
+    const native = nativeDate?.(line, index)
+    if (native !== undefined && dateInFormat(native, 'yyyy-MM-dd')) continue
+
+    const value = cells[index] ?? ''
+    const formats: ImportDateFormat[] = candidates ?? dateFormats
+    const matches = native === undefined ? formats.flatMap(format => {
+      const date = dateInFormat(value, format)
+      return date ? [{ format, date }] : []
+    }) : []
+    if (!matches.length) {
+      const conflict = native === undefined && dateFormats.some(format =>
+        !formats.includes(format) && dateInFormat(value, format))
+      return { candidates: [], issue: { code: 'date', line, endLine, column, message: conflict
+        ? 'Formato de data incompatível com as linhas anteriores. Use a mesma ordem de dia, mês e ano no arquivo.'
+        : 'Data inválida. Confira o valor no arquivo original.' } }
     }
-  }))
+    candidates = matches.map(({ format }) => format)
+    if (!example && matches.length === 2 && matches[0].date !== matches[1].date) {
+      example = { value, dates: [matches[0].date, matches[1].date] }
+    }
+  }
+
+  // Datas nativas da planilha não participam da escolha do formato textual.
+  candidates ??= ['yyyy-MM-dd']
+  if (candidates.length === 2 && example) return { ...suggestion(candidates), example }
+  return { candidates, suggested: candidates[0] }
 }
 
 function compatibleDecimals(samples: string[]) {
@@ -112,10 +163,9 @@ function suggestion<T>(candidates: T[], pending = false) {
 }
 
 /** Uma amostra nunca confirma a convenção de sinais nem a confiabilidade de uma identidade. */
-export function suggestMapping(csv: CsvInspection) {
-  const sample = csv.rows.slice(0, 30)
+export function suggestMapping(csv: CsvInspection, dateFormatFor = (column: string) => suggestDateFormat(csv, column)) {
   const columns = csv.headers.map((header, index) => ({
-    header, role: columnRole(header), values: sample.map(row => row.cells[index]).filter(Boolean),
+    header, role: columnRole(header), values: csv.rows.map(row => row.cells[index]).filter(Boolean),
   })).filter(c => !isBalanceColumn(c.header))
   const named = (role: ColumnRole) => columns.filter(c => c.role === role)
   const other = columns.filter(c => !c.role && c.values.length)
@@ -131,26 +181,37 @@ export function suggestMapping(csv: CsvInspection) {
   if (!descriptions.length) descriptions.push(...other.filter(c =>
     !dates.includes(c) && !amounts.includes(c) && c.values.every(value => /\p{L}/u.test(value))))
 
+  const detailed = detailedStatement(csv.headers)
+  const description = detailed ? csv.headers[1] : descriptions.length === 1 ? descriptions[0].header : ''
+  const descIndex = csv.headers.indexOf(description)
+  const movements = csv.rows.filter(row => !isBalanceLabel(row.cells[descIndex] ?? ''))
+  const sign = !split && amounts.length === 1 ? statementSign(csv, amounts[0].header, description) : ''
   const conflict = split && amounts.length > 0
-  const dateValues = dates.length === 1 ? dates[0].values : []
   const values = !conflict && amounts.length === 1 ? amounts[0].values :
     !amounts.length && credits.length === 1 && debits.length === 1 ? [...credits[0].values, ...debits[0].values] : []
   const separators = compatibleDecimals(values)
   // Uma sugestão não pode contornar a conferência de moeda e direção da prévia.
-  let pending = conflict || !values.length || !separators.length || !!csv.errors.length ||
-    sample.some(row => row.cells.some((v, i) => isAggregateRowMarker(v, csv.headers[i])))
+  const aggregate = movements.find(row => row.cells.some((v, i) => isAggregateRowMarker(v, csv.headers[i])
+    && !(csv.sheetName && isPaymentToBalanceName(v))))
+  let pending = conflict || !values.length || !separators.length || !!csv.errors.length || !!aggregate
   let mappingIssue: CsvIssue | undefined
+  if (aggregate) mappingIssue = { code: 'balance', line: aggregate.line, message: 'Possível saldo ou total. Confira a linha antes de importar.' }
+  if (movements.length === 0 && csv.rows.length) {
+    pending = true
+    mappingIssue = { code: 'balance', line: csv.rows[0].line, message: 'O arquivo contém apenas saldos. Selecione um extrato com movimentações.' }
+  }
+  if (!conflict && values.length && !separators.length) {
+    mappingIssue = { code: 'amount', message: 'Há valores inválidos ou escritos de formas diferentes. Confira a moeda e use até duas casas decimais.' }
+  }
   if (!pending) {
     const read = amountReader(csv.headers, {
       amountColumn: amounts[0]?.header, creditColumn: credits[0]?.header, debitColumn: debits[0]?.header,
-      decimalSeparator: separators[0], thousandsSeparator: separators[0] === ',' ? '.' : ',', negativeMeansOutflow: true,
+      decimalSeparator: separators[0], thousandsSeparator: separators[0] === ',' ? '.' : ',', negativeMeansOutflow: sign !== 'income',
     })
-    for (const row of sample) {
+    for (const row of movements) {
       read(column => row.cells[csv.headers.indexOf(column)], (code, message, column) => {
         pending = true
-        if (code === 'currency' || code === 'direction') {
-          mappingIssue ??= { code, message, column, line: row.line, endLine: row.endLine }
-        }
+        mappingIssue ??= { code, message, column, line: row.line, endLine: row.endLine }
       })
       if (pending) break
     }
@@ -161,15 +222,16 @@ export function suggestMapping(csv: CsvInspection) {
   const thousands: DecimalSeparator = decimalSeparator.suggested === ',' ? '.' : ','
   const headers = (cols: typeof columns) => cols.map(c => c.header)
   return {
-    mappingIssue,
+    mappingIssue, sign, detailed: detailed || joinedStatement(csv, description),
+    wholeAmounts: !pending && values.every(v => !/[.,]/.test(v)),
     dateColumn: suggestion(headers(dates)),
-    descriptionColumn: suggestion(headers(descriptions)),
+    descriptionColumn: { candidates: headers(descriptions), suggested: description || undefined },
     amountColumn: suggestion(headers(amounts), pending),
     creditColumn: suggestion(headers(credits), pending),
     debitColumn: suggestion(headers(debits), pending),
     counterpartyColumn: suggestion(headers(named('counterpartyColumn'))),
     idColumn: suggestion(headers(named('idColumn')), true),
-    dateFormat: suggestion(compatibleDates(dateValues)),
+    dateFormat: dateFormatFor(dates.length === 1 ? dates[0].header : ''),
     decimalSeparator,
     thousandsSeparator: decimalSeparator.suggested && values.some(v => v.includes(thousands)) ? thousands : undefined,
   }

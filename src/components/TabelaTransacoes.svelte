@@ -2,7 +2,6 @@
   import type { TransacaoView } from '../stores/financeStore.svelte'
   import EditorClassificacao from './EditorClassificacao.svelte'
   import FiltroClassificacao from './FiltroClassificacao.svelte'
-  import BotaoClassificar from './BotaoClassificar.svelte'
   import Rotulos from './Rotulos.svelte'
   import { distinctLabels } from '../analytics/classification'
   import {
@@ -67,7 +66,7 @@
     if (!filters.search.trim()) return byPropria
     const query = filters.search.toLowerCase()
     return byPropria.filter(tx => tx.destinatario.toLowerCase().includes(query) ||
-      tx.descricao.toLowerCase().includes(query))
+      tx.descricao.toLowerCase().includes(query) || tx.original?.toLowerCase().includes(query))
   })
 
   const byClassification = $derived(hasClassificationFilter(filters.classification)
@@ -109,11 +108,20 @@
 {/snippet}
 
 {#snippet editTransaction(tx: TransacaoView, mobile: boolean)}
-  <BotaoClassificar {mobile}
-    label={`Editar classificação de ${tx.destinatario}, ${fmtDate(tx.data)}, ${fmtSignedValue(tx.valorEmCentavos)}`}
-    onclick={() => editor?.open({ kind: 'transaction', id: tx.id }, tx.destinatario,
-      `${fmtDate(tx.data)} · ${tx.banco_origem} · ${fmtSignedValue(tx.valorEmCentavos)}`)}
-  />
+  <button type="button" class="classify" class:mobile
+    aria-label="Classificar transação" title="Classificar transação" aria-haspopup="dialog"
+    onclick={event => {
+      event.currentTarget.focus({ preventScroll: true })
+      void editor?.open({ kind: 'transaction', id: tx.id }, tx.destinatario,
+        `${fmtDate(tx.data)} · ${tx.banco_origem} · ${fmtSignedValue(tx.valorEmCentavos)}`)
+    }}>
+    <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none"
+      stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3 4a1 1 0 0 1 1-1h7l9.6 9.6a2 2 0 0 1 0 2.8l-5.2 5.2a2 2 0 0 1-2.8 0L3 11Z" />
+      <circle cx="7.5" cy="7.5" r="1" />
+    </svg>
+    {#if mobile}Classificar{/if}
+  </button>
 {/snippet}
 
 {#snippet filterControls(prefix: string)}
@@ -284,7 +292,8 @@
                 <th>Contraparte</th>
                 <th>Descrição</th>
                 <th>Banco</th>
-                <th>Valor</th>
+                <th class="val-cell">Valor</th>
+                <th class="action-cell" scope="col" aria-label="Ações"></th>
               </tr>
             </thead>
             <tbody>
@@ -303,16 +312,17 @@
                     {/if}
                   </td>
                   <td class="desc-cell">
-                    <div class="desc-line">
-                      <span class="desc-text" title={tx.descricao}>{tx.descricao}</span>
-                      {@render editTransaction(tx, false)}
-                    </div>
+                    <span class="desc-text" title={tx.descricao}>{tx.descricao}</span>
+                    {#if tx.original}
+                      <details class="original"><summary>Dados originais</summary>{tx.original}</details>
+                    {/if}
                     <Rotulos value={tx} />
                   </td>
                   <td>{@render bancoBadge(tx.banco_origem)}</td>
                   <td class="mono val-cell {tx.valorEmCentavos >= 0 ? 'val-pos' : 'val-neg'}">
                     {fmtSignedValue(tx.valorEmCentavos)}
                   </td>
+                  <td class="action-cell">{@render editTransaction(tx, false)}</td>
                 </tr>
               {/each}
             </tbody>
@@ -345,6 +355,7 @@
             </summary>
             <div class="tx-details">
               <p class="tx-desc">{tx.descricao}</p>
+              {#if tx.original}<p class="original">{tx.original}</p>{/if}
               <Rotulos value={tx} />
               <div class="tx-badges">
                 <span class="badge tipo-{tx.tipo}">{tx.tipo === 'entrada' ? 'Entrada' : 'Saída'}</span>
@@ -364,6 +375,8 @@
 {/if}
 
 <style>
+  .original { font-size: 13px; color: var(--muted); white-space: normal; overflow-wrap: anywhere }
+  .original summary { cursor: pointer }
   .bank-name { white-space: normal; overflow-wrap: anywhere; max-width: 100%; color: var(--blue); background: #7cb4f814 }
   .tools select[aria-label="Banco"] { max-width: min(210px, 100%); text-overflow: ellipsis }
   .section-header {
@@ -495,9 +508,9 @@
   }
 
   .table-wrap {
-    overflow-x: auto;
     max-height: 68vh;
-    overflow-y: auto;
+    overflow: auto;
+    scrollbar-gutter: stable;
   }
 
   .tx-table {
@@ -528,10 +541,40 @@
     white-space: nowrap;
   }
 
-  .tx-table th:last-child,
-  .tx-table td:last-child {
+  .tx-table .val-cell {
     text-align: right;
     white-space: nowrap;
+  }
+
+  .tx-table .action-cell {
+    width: 49px;
+    padding: 0 5px 0 0;
+    text-align: center;
+  }
+
+  .classify {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    vertical-align: middle;
+    color: var(--muted);
+    background: transparent;
+    border: 0;
+  }
+
+  .classify:hover,
+  .classify:focus-visible { color: var(--accent); }
+  .classify:focus-visible { outline-offset: -3px; }
+
+  .classify.mobile {
+    align-self: flex-start;
+    gap: 8px;
+    width: auto;
+    padding-inline: 8px;
+    font-size: 14px;
   }
 
   .tx-table tbody tr:last-child td {
@@ -568,23 +611,19 @@
 
   .desc-cell {
     color: var(--muted);
+    width: 28%;
     max-width: 320px;
   }
 
-  .desc-line {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-  }
-
   .desc-text {
-    min-width: 0;
+    display: block;
+    contain: inline-size;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .val-cell {
+  td.val-cell {
     font-weight: 700;
     font-size: 14px;
   }
@@ -592,7 +631,7 @@
   /* Reserve espaço para o valor quando os rótulos ocuparem mais linhas. */
   @media (760px < width <= 1000px) {
     .tx-table th,
-    .tx-table td { padding-inline: 8px; }
+    .tx-table td { padding-inline: 7px; }
     .desc-cell { max-width: clamp(90px, calc(100vw - 660px), 260px); }
     .cp-cell { min-width: 105px; }
   }

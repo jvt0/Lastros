@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { letter, type previewSheet } from '../importers/xlsx'
+  import { letter } from '../importers/xlsx'
   import { tick } from 'svelte'
   import { formatBrPeriodDate, formatBrPeriodRange } from '../analytics/period'
   import type { CsvInspection, CsvIssue } from '../importers/csv.inspection'
@@ -8,13 +8,14 @@
 
   interface Props {
     csv: CsvInspection
-    result: (ReturnType<typeof previewGenericCsv> & Partial<Pick<ReturnType<typeof previewSheet>, 'balances' | 'checked'>>) | null
+    result: ReturnType<typeof previewGenericCsv> | null
+    dateIssue?: CsvIssue
     messages: string[]
     editing: boolean
     pendingQuestion: boolean
   }
 
-  const { csv, result, messages, editing, pendingQuestion }: Props = $props()
+  const { csv, result, dateIssue, messages, editing, pendingQuestion }: Props = $props()
   const pageSize = 5
   let view = $state.raw<{ csv: CsvInspection; page: number; original: boolean }>()
   let table = $state<HTMLTableElement>()
@@ -24,7 +25,7 @@
   let next = $state<HTMLButtonElement>()
 
   // O motor já inclui os erros da inspeção. Uma prévia parcial nunca deve exibir totais.
-  const issues = $derived(result?.errors.length ? result.errors : csv.errors)
+  const issues = $derived(result?.errors.length ? result.errors : dateIssue ? [...csv.errors, dateIssue] : csv.errors)
   const preview = $derived(result?.rows.length && !issues.length && !messages.length && !pendingQuestion ? result : null)
   const current = $derived(view?.csv === csv ? view : null)
   const original = $derived(!preview || !!current?.original)
@@ -134,10 +135,17 @@
   {/if}
 
   {#if preview && !original}
-    {#if preview.balances}
-      <p class="hint">{preview.rows.length} movimentações · {preview.totals.incomingCount} entradas · {preview.totals.outgoingCount} saídas</p>
+    <p class="hint">
+      {preview.rows.length} {preview.rows.length === 1 ? 'movimentação' : 'movimentações'} ·
+      {preview.totals.incomingCount} {preview.totals.incomingCount === 1 ? 'entrada' : 'entradas'} ·
+      {preview.totals.outgoingCount} {preview.totals.outgoingCount === 1 ? 'saída' : 'saídas'}
+    </p>
+    {#if preview.balances.length}
       <details>
-        <summary>{preview.balances.length} saldos informativos · {preview.checked ? preview.checked + ' intervalos conferidos' : 'Sem conferência possível'}</summary>
+        <summary>
+          {preview.balances.length} {preview.balances.length === 1 ? 'saldo informativo' : 'saldos informativos'} ·
+          {preview.checked === 1 ? '1 intervalo conferido' : preview.checked ? preview.checked + ' intervalos conferidos' : 'Sem conferência possível'}
+        </summary>
         <p>Os saldos conferem o fluxo entre linhas na ordem do extrato. Ficam fora das movimentações e análises. Sem dois saldos em ordem comparável não é possível conferir o fluxo.</p>
         {#each preview.balances.slice(0,80) as b}
           <p>Linha {b.line} · {b.label} · {formatMoney(b.units,'BRL')}</p>
@@ -164,7 +172,9 @@
             <td class="date"><time datetime={row.date}>{formatBrPeriodDate(row.date)}</time></td>
             <td class="description">
               <b>{row.counterparty || row.description}</b>
-              {#if row.counterparty && row.counterparty !== row.description}<small>{row.description}</small>{/if}
+              {#if row.counterparty && row.counterparty !== row.description}
+                <small>{row.description}{#if row.original?.horaDetalhe} · {row.original.dataDetalhe} {row.original.horaDetalhe}{/if}</small>
+              {/if}
             </td>
             <td class="mono amount" class:incoming={row.direction === 'in'} class:outgoing={row.direction === 'out'}>
               {row.direction === 'in' ? '+' : '−'}{formatMoney(row.amountInUnits, 'BRL')}

@@ -9,6 +9,7 @@ import { runImportPipeline } from '../pipeline/import.pipeline'
 import { buildSummaryAnalytics } from '../analytics/summary'
 import { decodeBackup } from '../backup/format'
 import { exportBackup } from '../db/repositories/backup.repo'
+import { draftTemplate, initialFields, nextQuestion } from '../components/csvDraft'
 
 type Grid = (string | number | null)[][]
 const mapping = { ...signedTemplate, descriptionColumn: 'Lançamento' }
@@ -179,7 +180,9 @@ it.each([true, false])(
       ['Outra'],
       epoch,
     )
-    const p = previewSheet(sheet, inspectSheet(sheet), { ...splitTemplate, headerRowIndex: 1 })
+    const csv = inspectSheet(sheet)
+    expect(suggestSheet(sheet, csv).dateFormat.suggested).toBe('yyyy-MM-dd')
+    const p = previewSheet(sheet, csv, { ...splitTemplate, headerRowIndex: 1 })
     expect(p.errors).toEqual([])
     expect(p.rows.map((r) => [r.date, r.direction, r.amountInUnits])).toEqual([
       ['1904-01-01', 'out', 1020],
@@ -237,6 +240,61 @@ it('aceita metadados mesclados, preserva data de texto junto a serial e dispensa
   expect(p.errors).toEqual([])
   expect(p.rows.map((r) => r.date)).toEqual(['2025-03-17', '2025-03-17'])
 })
+it.each([
+  ['30/11/2026', 'dd/MM/yyyy', '2026-06-05'],
+  ['11/30/2026', 'MM/dd/yyyy', '2026-05-06'],
+] as const)('usa a data %s do controle de saldo após a amostra', async (date, format, transactionDate) => {
+  const sheet = await load([
+    generic[0], ...Array(31).fill(['05/06/2026', 'Pix', 1]), [date, 'Saldo do dia', 31],
+  ])
+  const csv = inspectSheet(sheet)
+  const suggestions = suggestSheet(sheet, csv)
+  const fields = initialFields(suggestions)
+  expect(fields.format).toBe(format)
+  expect(nextQuestion(csv, suggestions, fields)?.key).toBe('sign')
+  fields.sign = 'expense'
+  const { template } = draftTemplate(csv, fields, 'banco', 'conta', suggestions.dateFormat)
+  const preview = previewSheet(sheet, csv, template!)
+  expect(preview.errors).toEqual([])
+  expect(preview.rows).toHaveLength(31)
+  expect(preview.rows[0].date).toBe(transactionDate)
+  expect(preview.balances[0]).toMatchObject({ line: 33, date: '2026-11-30' })
+})
+
+it('pergunta pela data ambígua do saldo e preserva a data numérica do lançamento', async () => {
+  const sheet = await load([generic[0], [45733, 'Pix', 1], ['05/06/2026', 'Saldo do dia', 1]])
+  const csv = inspectSheet(sheet)
+  const suggestions = suggestSheet(sheet, csv)
+  const fields = initialFields(suggestions)
+  expect(nextQuestion(csv, suggestions, fields)).toMatchObject({ key: 'format', title: 'Como ler 05/06/2026?', options: [
+    ['dd/MM/yyyy', '5 de junho de 2026', 'Dia primeiro'],
+    ['MM/dd/yyyy', '6 de maio de 2026', 'Mês primeiro'],
+  ] })
+  for (const [format, date] of [['dd/MM/yyyy', '2026-06-05'], ['MM/dd/yyyy', '2026-05-06']] as const) {
+    Object.assign(fields, { format, sign: 'expense' })
+    const { template } = draftTemplate(csv, fields, 'banco', 'conta', suggestions.dateFormat)
+    const preview = previewSheet(sheet, csv, template!)
+    expect(preview.errors).toEqual([])
+    expect(preview.rows[0].date).toBe('2025-03-17')
+    expect(preview.balances[0].date).toBe(date)
+  }
+})
+
+it.each([
+  ['31/02/2026', 'Data inválida'],
+  [60, 'Data inválida'],
+  ['11/30/2026', 'Formato de data incompatível'],
+] as const)('bloqueia a data %s no controle de saldo', async (date, message) => {
+  const sheet = await load([generic[0], ['30/11/2026', 'Pix', 1], [date, 'Saldo do dia', 1]])
+  const csv = inspectSheet(sheet)
+  const suggestions = suggestSheet(sheet, csv)
+  expect(suggestions.dateFormat).toMatchObject({ candidates: [], issue: {
+    code: 'date', line: 3, column: 'Data', message: expect.stringContaining(message),
+  } })
+  expect(nextQuestion(csv, suggestions, initialFields(suggestions))).toBeNull()
+  await expect(prepareSheet(sheet, signedTemplate)).rejects.toThrow(/Data do saldo inválida/)
+})
+
 it.each(['Saldo disponível', 'Limite total', 'Total', 'Subtotal'])(
   'agregado %s não é movimentação',
   async (label) => {
@@ -425,3 +483,46 @@ it.each(['Pix', '', 'Entrada'])(
     expect(sheetSign(inspectSheet(sheet), 'Valor', 'Descrição')).toBe('')
   },
 )
+
+it('reconhece lançamentos e detalhes sem atribuir instituição ou ID no XLSX', async () => {
+  const sheet = await load([
+    ['Data', 'Lançamento', 'Detalhes', 'Número do documento', 'Valor', 'Tipo de lançamento'],
+    ['30/11/2026', 'Saldo Anterior', '', '', 200, ''],
+    ['04/12/2026', 'Pix - Enviado', '03/12 19:58 CAIXA ECONOMICA FEDERAL', '001', -50, 'D'],
+    ['04/12/2026', 'Pix - Enviado', '03/12 19:59 CAIXA ECONOMICA FEDERAL', '001', -50, 'D'],
+    ['07/12/2026', 'Compra com Cartão', '06/12 19:05 Disney Plus', '002', -0.01, 'Saída'],
+    ['07/12/2026', 'Pagto conta telefone', 'CLARO S.A.', '003', -10.2, 'D'],
+    ['07/12/2026', 'Saldo do dia', '', '', 89.79, ''],
+  ])
+  const csv = inspectSheet(sheet)
+  const s = suggestSheet(sheet, csv)
+  const f = initialFields(s)
+  expect(nextQuestion(csv, s, f)).toBeNull()
+  const { template } = draftTemplate(csv, f, 'b', 'c', s.dateFormat)
+  expect(previewSheet(sheet, csv, template!)).toMatchObject({ checked: 1, errors: [], totals: { outgoingUnits: 11021n } })
+  const { transactions } = await prepareSheet(sheet, { ...template!, bankName: 'Outro banco' })
+  expect(transactions.map(t => t.counterparty)).toEqual([
+    'Caixa Econômica Federal', 'Caixa Econômica Federal', 'Disney Plus', 'Claro S.A.',
+  ])
+  expect(transactions.every(t => t.bankName === 'Outro banco' && !t.bankTransactionId)).toBe(true)
+  expect(transactions[0]).toMatchObject({ date: '2026-12-04', raw: { horaDetalhe: '19:58', documento: '001' } })
+  expect(transactions[1].id).not.toBe(transactions[0].id)
+  expect(transactions[2]).toMatchObject({ date: '2026-12-07', amount: '0.01', description: 'Compra com cartão' })
+  expect(previewSheet(sheet, csv, { ...template!, extractDetails: false }).rows[0].counterparty).toBeUndefined()
+})
+
+it.each(['2024-02-29', '2024-02-29T23:59:00', '2026-02-29'])('valida o dia civil de célula nativa d, %s', async value => {
+  const sheet = await load([generic[0], [1, 'Loja', -10.05], ['11/30/2026', 'Pix', 50]],
+    xml => xml.replace('<c r="A2"><v>1</v>', '<c r="A2" t="d"><v>' + value + '</v>'))
+  const csv = inspectSheet(sheet)
+  const s = suggestSheet(sheet, csv)
+  if (value.startsWith('2026')) {
+    expect(s.dateFormat.issue?.line).toBe(2)
+    await expect(prepareSheet(sheet, signedTemplate)).rejects.toThrow()
+  } else {
+    expect(s.dateFormat.suggested).toBe('MM/dd/yyyy')
+    const preview = previewSheet(sheet, csv, { ...signedTemplate, dateFormat: 'MM/dd/yyyy' })
+    expect(preview.errors).toEqual([])
+    expect(preview.rows.map(r => r.date)).toEqual(['2024-02-29', '2026-11-30'])
+  }
+})

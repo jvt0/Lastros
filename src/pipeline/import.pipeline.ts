@@ -20,7 +20,7 @@ import { indexFileScopes, UNSCOPED, validateBankScope } from '../domain/scope';
 import { checkFileForImport } from '../db/repositories/files.repo';
 import { bulkAddTransactions, findByFingerprints } from '../db/repositories/transactions.repo';
 import { normalizeDescription } from '../normalization/description';
-import { detectOwnTransfer, normalizeCounterparty } from '../normalization/counterparty';
+import { type OwnTransferDetectionInput, detectOwnTransfer, normalizeCounterparty } from '../normalization/counterparty';
 import { normalizeTransactionDate, type DateInput } from '../normalization/date';
 import { normalizeBankTransactionId, trustedId } from '../normalization/bankId';
 import { parseBrlAmount, type MonetaryInput } from '../normalization/amount';
@@ -34,6 +34,8 @@ export type StructuredImportTransaction = {
   description: string;
   direction?: Direction;
   counterparty?: string;
+  /** Rótulos integrais antes da limpeza do nome e da composição da descrição. */
+  ownershipEvidence?: OwnTransferDetectionInput;
   bankName?: string;
   category?: string;
   tags?: string[];
@@ -171,7 +173,7 @@ function normalizeImportTransaction(
     counterparty: transaction.counterparty,
     counterpartyNormalized: normalizeCounterparty(transaction.counterparty),
     bankName: transaction.bankName,
-    ownTransfer: detectOwnTransfer(transaction),
+    ownTransfer: detectOwnTransfer(transaction.ownershipEvidence ?? transaction),
     category: transaction.category,
     tags: transaction.tags,
     fingerprint,

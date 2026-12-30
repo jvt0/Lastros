@@ -1,13 +1,14 @@
 <script lang="ts">
-  import { inspectSheet, previewSheet, sheetSign, suggestSheet, type Sheet } from '../importers/xlsx'
+  import { inspectSheet, previewSheet, suggestSheet, suggestSheetDateFormat, type Sheet } from '../importers/xlsx'
   import { onMount, tick, untrack } from 'svelte'
   import { nanoid } from 'nanoid'
   import { financeStore, type GenericOrigin } from '../stores/financeStore.svelte'
   import { normalizeFingerprintText } from '../domain/fingerprint'
+  import { isBalanceLabel } from '../importers/csv.columns'
   import { inspectCsv, type CsvOptions } from '../importers/csv.inspection'
   import { identifyFormat } from '../importers/detector'
-  import { suggestMapping } from '../importers/generic.mapping'
-  import { previewGenericCsv } from '../importers/generic.parser'
+  import { suggestDateFormat, suggestMapping } from '../importers/generic.mapping'
+  import { previewTable } from '../importers/generic.parser'
   import { decodeCsv } from '../utils/encoding'
   import { draftTemplate, explain, initialFields, nextQuestion, type Fields } from './csvDraft'
   import EditorColunas from './EditorColunas.svelte'
@@ -53,8 +54,9 @@
   const suggestions = $derived(sheet && !csv.errors.length ? suggestSheet(sheet, csv) : suggestMapping(csv))
   const defaults = $derived.by(() => {
     const f = initialFields(suggestions)
-    if (sheet && f.amount) f.sign = sheetSign(csv, f.amount, f.desc)
-    return f
+    // Sem pontuação, as duas leituras em reais produzem os mesmos centavos.
+    if (suggestions.wholeAmounts) f.decimal = ','
+    return checkSign(f)
   })
   let fields = $state<Fields>(untrack(() => ({ ...defaults })))
   let previous = $state.raw<{ fields: Fields; settings: CsvOptions }>()
@@ -63,16 +65,36 @@
   const editing = $derived(!!previous)
   const isNative = $derived(detected.sourceType === 'inter' || detected.sourceType === 'nubank')
   const locked = $derived(isNative || !!detected.suspectedNative || !!csv.errors.length || !csv.rows.length)
-  const mapping = $derived(draftTemplate(csv, fields, bankId, accountId))
-  const question = $derived(!locked && !editing && mapping.messages.length ? nextQuestion(csv, suggestions, fields) : null)
-  const result = $derived(!locked && mapping.template ? (sheet ? previewSheet(sheet, csv, mapping.template) : previewGenericCsv(bytes, mapping.template)) : null)
+  const dateFormat = $derived(dateFormatFor(fields.date))
+  const mapping = $derived(draftTemplate(csv, fields, bankId, accountId, dateFormat))
+  const question = $derived(!locked && !editing && mapping.messages.length ? nextQuestion(csv, suggestions, fields, dateFormat) : null)
+  const result = $derived(!locked && mapping.template ? (sheet ? previewSheet(sheet, csv, mapping.template) : previewTable(csv, mapping.template)) : null)
   const valid = $derived(!!result?.rows.length && !result.errors.length)
-  const summary = $derived(valid && result ? explain(csv, fields, result.rows) : null)
+  const summary = $derived(editing && valid && result ? explain(csv, fields, result.rows) : null)
   const nativeReady = $derived(isNative && !csv.errors.length && !settings.delimiter && settings.headerRowIndex === undefined)
   const ready = $derived(!busy && !saving && (nativeReady || (valid && (editing || (!!origin && !duplicate)))))
   let heading: HTMLHeadingElement
 
   onMount(() => { heading.focus() })
+
+  // Uma variação não nula conciliada em centavos exclui a convenção oposta.
+  // Sem dois controles comparáveis, mantenha a pergunta sobre o lançamento.
+  function checkSign(f: Fields) {
+    if (f.mode !== 'single' || f.sign || !f.desc || !f.amount || !f.decimal || !f.format || csv.errors.length) return f
+    const index = csv.headers.indexOf(f.desc)
+    if (csv.rows.filter(r => isBalanceLabel(r.cells[index])).length < 2) return f
+    const candidate = { ...f, sign: 'expense' as const }
+    const { template } = draftTemplate(csv, candidate, bankId, accountId, dateFormatFor(f.date))
+    if (!template) return f
+    const trial = sheet ? previewSheet(sheet, csv, template) : previewTable(csv, template)
+    return !trial.errors.length && trial.checked && trial.balances.some(b => b.units !== trial.balances[0].units)
+      ? candidate : f
+  }
+
+  function dateFormatFor(column: string) {
+    if (column === suggestions.dateColumn.suggested) return suggestions.dateFormat
+    return sheet ? suggestSheetDateFormat(sheet, csv, column) : suggestDateFormat(csv, column)
+  }
 
   function selectBank(value: string) {
     bank = value
@@ -110,8 +132,13 @@
 
   function answer(value: string) {
     if (!question) return
-    fields = { ...fields, [question.key]: value }
-    void focus('csv-question')
+    const key = question.key
+    fields = { ...fields, [key]: value }
+    if (key === 'date') fields.format = dateFormatFor(value).suggested ?? ''
+    if (key === 'decimal' && suggestions.decimalSeparator.candidates.length === 1)
+      fields.thousands = value === ',' ? '.' : ','
+    fields = checkSign(fields)
+    void focus(question || !valid ? 'csv-question' : 'origin-heading')
   }
 
   async function confirm() {
@@ -163,11 +190,35 @@
 <div class="workspace">
   <section class="panel config" aria-label="Configurar extrato" inert={saving || busy}>
     {#if sheet}
-      <p>Aba <strong>{sheet.name}</strong> · Cabeçalho na linha {(csv.headerRowIndex ?? 0)+1}</p>
+      <p class="sheet">Aba <strong>{sheet.name}</strong>{#if editing} · Cabeçalho na linha {(csv.headerRowIndex ?? 0)+1}{/if}</p>
       {#if switchSheet}<button type="button" class="link" onclick={switchSheet}>Trocar aba</button>{/if}
     {/if}
     {#if editing}
-      <EditorColunas {csv} bind:fields initial={defaults} {locked} {reread} close={() => finishEdit(true)} />
+      <EditorColunas {csv} bind:fields initial={defaults} {locked} {reread}
+        suggestFormat={column => dateFormatFor(column).suggested ?? ''} close={() => finishEdit(true)} />
+      {#if summary}
+        <details class="breakdown">
+          <summary>Como identificamos seu extrato</summary>
+          <table>
+            <thead><tr><th scope="col">No arquivo</th><th scope="col">No Lastros</th><th scope="col">Exemplo</th></tr></thead>
+            <tbody>
+              {#each summary.mapped as row}
+                <tr>
+                  <td>{row.header} {row.suffix ?? ''}</td>
+                  <td><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>{row.label}</span></td>
+                  <td class:mono={row.direction} class:incoming={row.direction === 'in'} class:outgoing={row.direction === 'out'}>{row.sample}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+          {#if summary.other.length}
+            <details>
+              <summary>{summary.other.length} {summary.other.length === 1 ? 'coluna' : 'colunas'} fora da prévia</summary>
+              <p>{summary.other.join(' · ')}</p><p>Esses campos não aparecem na lista de transações.</p>
+            </details>
+          {/if}
+        </details>
+      {/if}
     {:else}
       {#if locked}
         <h2>{isNative ? detected.sourceType === 'inter' ? 'Inter' : 'Nubank' : 'Leitura do arquivo'}</h2>
@@ -179,101 +230,88 @@
           <p>Confira a leitura do arquivo ou selecione outro extrato.</p>
         {/if}
       {:else}
-        <h2>Conta de origem</h2>
-        <div class="fields">
-          <div>
-            {#if institutions.length}
-              <label>Banco
-                <select value={bank} onchange={e => selectBank(e.currentTarget.value)}>
-                  <option value="">Escolher banco</option>
-                  {#each institutions as i}<option value={i.id}>{i.name}</option>{/each}
-                  <option value="new">+ Outro banco</option>
-                </select>
-              </label>
-            {/if}
-            {#if bank === 'new'}
-              <label>Nome do banco<input maxlength="48" autocomplete="off" placeholder="Ex. Bradesco" bind:value={bankName} oninput={() => warning = ''} /></label>
-            {/if}
-          </div>
-          <div>
-            {#if bank !== 'new' && (!bank || available.length)}
-              <label>Conta
-                <select value={account} disabled={!bank} onchange={e => {
-                  account = e.currentTarget.value
-                  accountName = ''
-                  fields.trusted = false
-                  warning = ''
-                }}>
-                  <option value="">Escolher conta</option>
-                  {#each available as a}<option value={a.id}>{a.name}</option>{/each}
-                  <option value="new">+ Nova conta</option>
-                </select>
-              </label>
-            {/if}
-            {#if account === 'new'}
-              <label>Nome da conta<input maxlength="48" autocomplete="off" placeholder="Ex. Principal" bind:value={accountName} oninput={() => warning = ''} /></label>
+        {#if !valid}
+          <div class="summary" aria-live="polite">
+            {#if question}
+              <h2 id="csv-question" tabindex="-1">{question.title}</h2>
+              {#if question.tip}<p>{question.tip}</p>{/if}
+              {#each question.options as [value, title, detail]}
+                <button type="button" class="choice" onclick={() => answer(value)}>
+                  <span><b>{title}</b><small>{detail}</small></span>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+                </button>
+              {/each}
+            {:else if dateFormat.issue}
+              <h2 id="csv-question" tabindex="-1">Confira as datas</h2>
+              <p class="warn">{dateFormat.issue.message}</p>
+            {:else if suggestions.mappingIssue && !result}
+              {@const issue = suggestions.mappingIssue}
+              <h2 id="csv-question" tabindex="-1">{issue.code === 'currency' ? 'Confira a moeda' : issue.code === 'amount' ? 'Confira os valores' : 'Confira as entradas e saídas'}</h2>
+              <p class="warn">{#if issue.line}Linha {issue.line}{issue.column ? ' · ' + issue.column : ''} — {/if}{issue.message}</p>
+              {#if issue.code === 'direction'}
+                <p>Confira os sinais e as colunas no arquivo original antes de ajustar a leitura.</p>
+              {/if}
+            {:else}
+              <h2 id="csv-question" tabindex="-1">{result?.errors.length ? 'Confira o arquivo' : 'Identificação incompleta'}</h2>
+              <p>{result?.errors.length ? 'Corrija as linhas indicadas na prévia ou revise a identificação.' : mapping.messages[0]}</p>
             {/if}
           </div>
-        </div>
-        {#if duplicate}
-          <p class="warn" role="status">{duplicate}</p>
-        {:else if account === 'new'}
-          <p>Use um nome fácil de reconhecer. Não precisa informar agência nem número da conta.</p>
-        {:else if !origin}
-          <p class="warn">Escolha o banco e a conta deste extrato.</p>
         {/if}
-
-        <div class="summary" aria-live="polite">
-          {#if question}
-            <h2 id="csv-question" tabindex="-1">{question.title}</h2>
-            {#if question.tip}<p>{question.tip}</p>{/if}
-            {#each question.options as [value, title, detail]}
-              <button type="button" class="choice" onclick={() => answer(value)}>
-                <span><b>{title}</b><small>{detail}</small></span>
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
-              </button>
-            {/each}
-          {:else if summary}
-            <h2 id="csv-question" tabindex="-1">Como identificamos seu extrato</h2>
-            <table>
-              <thead><tr><th scope="col">No arquivo</th><th scope="col">No Lastros</th><th scope="col">Exemplo</th></tr></thead>
-              <tbody>
-                {#each summary.mapped as row}
-                  <tr>
-                    <td>{row.header} {row.suffix ?? ''}</td>
-                    <td><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>{row.label}</span></td>
-                    <td class:mono={row.direction} class:incoming={row.direction === 'in'} class:outgoing={row.direction === 'out'}>{row.sample}</td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-            {#if summary.other.length}
-              <details>
-                <summary>{summary.other.length} {summary.other.length === 1 ? 'coluna' : 'colunas'} fora da prévia</summary>
-                <p>{summary.other.join(' · ')}</p><p>Esses campos não aparecem na lista de transações.</p>
-              </details>
-            {/if}
-          {:else if suggestions.mappingIssue && !result}
-            {@const issue = suggestions.mappingIssue}
-            <h2 id="csv-question" tabindex="-1">{issue.code === 'currency' ? 'Confira a moeda' : 'Confira as entradas e saídas'}</h2>
-            <p class="warn">Linha {issue.line}{issue.column ? ' · ' + issue.column : ''} — {issue.message}</p>
-            {#if issue.code === 'direction'}
-              <p>Confira os sinais e as colunas no arquivo original antes de ajustar a leitura.</p>
-            {/if}
-          {:else}
-            <h2 id="csv-question" tabindex="-1">{fields.mode === 'single' ? !fields.amount ? 'Onde estão os valores?' : 'Confira as colunas' : !fields.credit || !fields.debit ? 'Onde estão os valores?' : 'Confira as colunas'}</h2>
-            <p>{mapping.messages[0] ?? 'Revise as linhas indicadas ou ajuste a identificação das colunas.'}</p>
+        {#if !question}
+          <h2 id="origin-heading" tabindex="-1">Conta de origem</h2>
+          <div class="fields">
+            <div>
+              {#if institutions.length}
+                <label>Banco
+                  <select value={bank} onchange={e => selectBank(e.currentTarget.value)}>
+                    <option value="">Escolher banco</option>
+                    {#each institutions as i}<option value={i.id}>{i.name}</option>{/each}
+                    <option value="new">+ Outro banco</option>
+                  </select>
+                </label>
+              {/if}
+              {#if bank === 'new'}
+                <label>Nome do banco<input maxlength="48" autocomplete="off" placeholder="Ex. Bradesco" bind:value={bankName} oninput={() => warning = ''} /></label>
+              {/if}
+            </div>
+            <div>
+              {#if bank !== 'new' && (!bank || available.length)}
+                <label>Conta
+                  <select value={account} disabled={!bank} onchange={e => {
+                    account = e.currentTarget.value
+                    accountName = ''
+                    fields.trusted = false
+                    warning = ''
+                  }}>
+                    <option value="">Escolher conta</option>
+                    {#each available as a}<option value={a.id}>{a.name}</option>{/each}
+                    <option value="new">+ Nova conta</option>
+                  </select>
+                </label>
+              {/if}
+              {#if account === 'new'}
+                <label>Nome da conta<input maxlength="48" autocomplete="off" placeholder="Ex. Principal" bind:value={accountName} oninput={() => warning = ''} /></label>
+              {/if}
+            </div>
+          </div>
+          {#if duplicate}
+            <p class="warn" role="status">{duplicate}</p>
+          {:else if account === 'new' && !accountName}
+            <p>Basta um apelido para a conta.</p>
+          {:else if account !== 'new' && !origin}
+            <p class="warn">Escolha o banco e a conta deste extrato.</p>
           {/if}
-        </div>
+        {/if}
       {/if}
       <button type="button" id="edit-toggle" class="link" onclick={edit}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13.7 6.3l4 4M4 20l4.7-1 11-11a2.83 2.83 0 0 0-4-4l-11 11z"/></svg>
-        {locked ? 'Ajustar leitura' : 'Editar identificação'}
+        {locked ? 'Ajustar leitura' : 'Revisar identificação'}
       </button>
     {/if}
   </section>
 
-  <PreviaExtrato {csv} {result} messages={locked ? [] : mapping.messages} {editing} pendingQuestion={!!question || isNative || !!detected.suspectedNative} />
+  <PreviaExtrato {csv} {result} dateIssue={locked ? undefined : dateFormat.issue}
+    messages={locked ? [] : mapping.messages} {editing} pendingQuestion={!!question || isNative || !!detected.suspectedNative} />
 </div>
 
 {#if warning}
@@ -323,7 +361,9 @@
     background-image: url("data:image/svg+xml,%3Csvg width='16' height='16' viewBox='0 0 24 24' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='m6 9 6 6 6-6' fill='none' stroke='%23a2a7b1' stroke-width='1.9'/%3E%3C/svg%3E");
     background-repeat: no-repeat; background-position: right 10px center; padding-right: 32px
   }
-  .summary { border-top: 1px solid var(--border); padding-top: 18px; margin-top: 18px }
+  .sheet { margin: 0 0 10px }
+  .summary { margin-bottom: 18px }
+  .breakdown { margin-top: 12px; border-top: 1px solid var(--border) }
   p { font-size: 14px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; margin-top: 8px }
   .warn, .link { color: var(--accent) }
   .link, .soft { background: transparent; border: 0 }
