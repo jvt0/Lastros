@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { letter, type previewSheet } from '../importers/xlsx'
   import { tick } from 'svelte'
   import { formatBrPeriodDate, formatBrPeriodRange } from '../analytics/period'
   import type { CsvInspection, CsvIssue } from '../importers/csv.inspection'
@@ -7,7 +8,7 @@
 
   interface Props {
     csv: CsvInspection
-    result: ReturnType<typeof previewGenericCsv> | null
+    result: (ReturnType<typeof previewGenericCsv> & Partial<Pick<ReturnType<typeof previewSheet>, 'balances' | 'checked'>>) | null
     messages: string[]
     editing: boolean
     pendingQuestion: boolean
@@ -71,7 +72,9 @@
 
 {#snippet issueText(issue: CsvIssue)}
   <p>
-    {#if issue.line}
+    {#if csv.sheetName && issue.line}
+      <b>{csv.sheetName} · {issue.column && csv.headers.includes(issue.column) ? letter(csv.headers.indexOf(issue.column)) : 'Linha '}{issue.line}</b> —
+    {:else if issue.line}
       <b>Linha {issue.line}{issue.endLine && issue.endLine > issue.line ? '–' + issue.endLine : ''}{issue.column ? ' · ' + issue.column : ''}</b> —
     {:else if issue.column}
       <b>{issue.column}</b> —
@@ -83,7 +86,7 @@
 <section class="panel preview" aria-label="Conferência do extrato">
   <header>
     <div aria-live="polite">
-      <h2>{original ? 'CSV original' : 'Prévia do extrato'}</h2>
+      <h2>{original ? csv.sheetName ? 'Planilha original' : 'CSV original' : 'Prévia do extrato'}</h2>
       {#if original}
         <p>{count} {count === 1 ? 'linha' : 'linhas'} · {csv.headers.length} {csv.headers.length === 1 ? 'coluna' : 'colunas'}</p>
       {:else}
@@ -95,7 +98,7 @@
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 10h18M9 10v10m6-10v10" />
         </svg>
-        {original ? 'Ver prévia' : 'Ver CSV original'}
+        {original ? 'Ver prévia' : csv.sheetName ? 'Ver planilha original' : 'Ver CSV original'}
       </button>
     {/if}
   </header>
@@ -131,6 +134,17 @@
   {/if}
 
   {#if preview && !original}
+    {#if preview.balances}
+      <p class="hint">{preview.rows.length} movimentações · {preview.totals.incomingCount} entradas · {preview.totals.outgoingCount} saídas</p>
+      <details>
+        <summary>{preview.balances.length} saldos informativos · {preview.checked ? preview.checked + ' intervalos conferidos' : 'Sem conferência possível'}</summary>
+        <p>Os saldos conferem o fluxo entre linhas na ordem do extrato. Ficam fora das movimentações e análises. Sem dois saldos em ordem comparável não é possível conferir o fluxo.</p>
+        {#each preview.balances.slice(0,80) as b}
+          <p>Linha {b.line} · {b.label} · {formatMoney(b.units,'BRL')}</p>
+        {/each}
+        {#if preview.balances.length > 80}<p>Consulte os demais na planilha original.</p>{/if}
+      </details>
+    {/if}
     <dl>
       <div>
         <dt>Entradas</dt>
@@ -232,6 +246,8 @@
   .error { background: #2a1f23; border-color: #653c40; color: var(--red); }
   .notice p { color: var(--text); margin-top: 3px; }
   .link { background: none; padding: 0; border: none; color: var(--accent); font-size: 14px; }
+  .preview > details { margin: 0 var(--gap) 8px; font-size: 13px; color: var(--muted) }
+  .preview > details summary { min-height: 44px; padding-block: 12px; margin: 0; color: var(--text) }
   details { max-height: 210px; overflow: auto; }
   summary { margin: 8px 2px 4px; cursor: pointer; }
   dl { display: grid; grid-template-columns: 1fr 1fr; margin: 0 var(--gap); padding: 14px 0 8px; border-top: 1px solid var(--border); }

@@ -24,6 +24,7 @@ export type CsvIssue = {
 }
 
 export type CsvInspection = CsvOptions & {
+  sheetName?: string
   headers: string[]
   rows: CsvRecord[]
   errors: CsvIssue[]
@@ -31,7 +32,7 @@ export type CsvInspection = CsvOptions & {
 
 // Tipo, conta e moeda podem descrever a conta no preâmbulo. Só os campos
 // de uma movimentação contam para reconhecer o início da tabela.
-function headerScore(cells: string[]) {
+export function headerScore(cells: string[]) {
   const roles = new Set(cells.map(columnRole))
   const date = roles.has('dateColumn')
   const value = roles.has('amountColumn') || roles.has('creditColumn') || roles.has('debitColumn')

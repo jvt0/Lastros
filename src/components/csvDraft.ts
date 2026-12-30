@@ -134,6 +134,12 @@ export function explain(csv: CsvInspection, f: Fields, rows: GenericPreviewRow[]
       direction: row ? direction : undefined,
     })
   }
+  if (csv.sheetName) csv.headers.forEach((header,i) => {
+    if (header === f.desc || header === f.who) return
+    const sample = csv.rows.find(r => r.cells[i])?.cells[i] ?? '—'
+    if (/^detalhes$/i.test(header)) mapped.push({ header, label: 'Complemento', sample })
+    if (columnRole(header) === 'typeColumn') mapped.push({ header, label: 'Conferência', sample })
+  })
   if (f.who) mapped.push({ header: f.who, label: 'Pessoa ou empresa', sample: rows.find(r => r.counterparty)?.counterparty || '—' })
   if (f.id) mapped.push({ header: f.id, label: 'ID bancário', sample: csv.rows[0]?.cells[csv.headers.indexOf(f.id)] || '—' })
   return { mapped, other: csv.headers.filter(h => !mapped.some(r => r.header === h)) }

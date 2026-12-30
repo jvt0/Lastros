@@ -1,4 +1,5 @@
 import { indexFileScopes, UNSCOPED } from '../domain/scope'
+import { openWorkbook, prepareSheet, type Sheet } from '../importers/xlsx'
 import { fileHash } from '../utils/fileHash'
 import { decodeCsv } from '../utils/encoding'
 import { normalizeFingerprintText } from '../domain/fingerprint'
@@ -406,7 +407,7 @@ export function createFinanceStore() {
     })
   }
 
-  function importGeneric(file: File, template: GenericImportTemplate, origin: GenericOrigin): Promise<ImportResult> {
+  function importGeneric(file: File, template: GenericImportTemplate, origin: GenericOrigin, selected?: Pick<Sheet, 'name' | 'binary'>): Promise<ImportResult> {
     return exclusive(async () => {
       if (dataError || !catalogSnapshot) throw new Error('Não foi possível consultar a base local.')
       error = null
@@ -423,11 +424,18 @@ export function createFinanceStore() {
         throw new Error('Confira o banco e a conta de origem do extrato.')
       }
 
+      const expectedGeneration = generation
+      const selection = selected && { name: selected.name, binary: selected.binary }
       const bytes = await file.arrayBuffer()
-      const transactions = parseGenericCsv(bytes, mapping)
+      const sheet = selection && (await openWorkbook(bytes)).sheets.find(s => s.name === selection.name && s.binary === selection.binary)
+      if (selection && !sheet) throw new Error('A planilha mudou. Selecione o arquivo novamente.')
+      const { transactions, hash } = sheet ? await prepareSheet(sheet, mapping) : {
+        transactions: parseGenericCsv(bytes, mapping), hash: await fileHash(decodeCsv(bytes, mapping.encoding)),
+      }
       if (!transactions.length) throw new Error('O arquivo não contém lançamentos.')
-      const hash = await fileHash(decodeCsv(bytes, mapping.encoding))
       const result = await write(async () => {
+        if (generation !== expectedGeneration || selection &&
+            (selection.name !== sheet?.name || selection.binary !== sheet.binary)) rejectStaleView()
         // Cadastro, extrato e lançamentos compartilham a mesma transação.
         const { institutions, accounts } = await readCatalog()
         const sameName = (a: string, b: string) => normalizeFingerprintText(a) === normalizeFingerprintText(b)
@@ -445,9 +453,10 @@ export function createFinanceStore() {
         } else if (!accounts.some(row => row.id === account.id && row.institutionId === bank.id && row.name === account.name)) {
           rejectStaleView()
         }
+        const name = sheet ? file.name + ' · ' + sheet.name : file.name
         return runImportPipeline({
-          file: { id: nanoid(), name: file.name, hash, scopeId: account.id, sourceType: 'generic', uploadedAt: new Date().toISOString() },
-          expectedGeneration: generation, transactions,
+          file: { id: nanoid(), name, hash, scopeId: account.id, sourceType: 'generic', uploadedAt: new Date().toISOString() },
+          expectedGeneration, transactions,
         })
       }, true).catch(cause => {
         if (cause instanceof AlreadyImportedError) throw new AlreadyImportedError('Este arquivo já foi importado nesta conta ou sem conta identificada.')

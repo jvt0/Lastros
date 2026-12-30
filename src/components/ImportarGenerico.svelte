@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { inspectSheet, previewSheet, sheetSign, suggestSheet, type Sheet } from '../importers/xlsx'
   import { onMount, tick, untrack } from 'svelte'
   import { nanoid } from 'nanoid'
   import { financeStore, type GenericOrigin } from '../stores/financeStore.svelte'
@@ -13,6 +14,8 @@
   import PreviaExtrato from './PreviaExtrato.svelte'
 
   interface Props {
+    sheet?: Sheet
+    switchSheet?: () => void
     file: File
     bytes: ArrayBuffer
     remaining: number
@@ -21,7 +24,7 @@
     onreplace: () => void
     onnative: (file: File) => Promise<void>
   }
-  const { file, bytes, remaining, busy, onnext, onreplace, onnative }: Props = $props()
+  const { sheet, switchSheet, file, bytes, remaining, busy, onnext, onreplace, onnative }: Props = $props()
   const newBankId = nanoid(), newAccountId = nanoid()
   // A origem escolhida deve ser a mesma que a pessoa viu, mesmo que o catálogo mude depois.
   const { institutions, accounts } = untrack(() => financeStore.catalog)
@@ -45,10 +48,14 @@
         ? 'Essa conta já existe. Selecione-a na lista.' : ''
   )
   let settings = $state.raw<CsvOptions>({})
-  const csv = $derived(inspectCsv(bytes, settings))
+  const csv = $derived(sheet ? inspectSheet(sheet, settings.headerRowIndex) : inspectCsv(bytes, settings))
   const detected = $derived(identifyFormat(csv))
-  const suggestions = $derived(suggestMapping(csv))
-  const defaults = $derived(initialFields(suggestions))
+  const suggestions = $derived(sheet && !csv.errors.length ? suggestSheet(sheet, csv) : suggestMapping(csv))
+  const defaults = $derived.by(() => {
+    const f = initialFields(suggestions)
+    if (sheet && f.amount) f.sign = sheetSign(csv, f.amount, f.desc)
+    return f
+  })
   let fields = $state<Fields>(untrack(() => ({ ...defaults })))
   let previous = $state.raw<{ fields: Fields; settings: CsvOptions }>()
   let warning = $state('')
@@ -58,7 +65,7 @@
   const locked = $derived(isNative || !!detected.suspectedNative || !!csv.errors.length || !csv.rows.length)
   const mapping = $derived(draftTemplate(csv, fields, bankId, accountId))
   const question = $derived(!locked && !editing && mapping.messages.length ? nextQuestion(csv, suggestions, fields) : null)
-  const result = $derived(!locked && mapping.template ? previewGenericCsv(bytes, mapping.template) : null)
+  const result = $derived(!locked && mapping.template ? (sheet ? previewSheet(sheet, csv, mapping.template) : previewGenericCsv(bytes, mapping.template)) : null)
   const valid = $derived(!!result?.rows.length && !result.errors.length)
   const summary = $derived(valid && result ? explain(csv, fields, result.rows) : null)
   const nativeReady = $derived(isNative && !csv.errors.length && !settings.delimiter && settings.headerRowIndex === undefined)
@@ -117,7 +124,7 @@
       if (nativeReady) {
         await onnative(new File([decodeCsv(bytes, csv.encoding)], file.name, { type: 'text/csv' }))
       } else if (origin && mapping.template) {
-        const info = await financeStore.importGeneric(file, { ...mapping.template, bankName: origin.institution.name }, origin)
+        const info = await financeStore.importGeneric(file, { ...mapping.template, bankName: origin.institution.name }, origin, sheet)
         const n = info.newCount
         const linked = info.duplicateCount ? ' · ' + info.duplicateCount + ' já existentes' : ''
         onnext((n === 1 ? '1 novo lançamento' : n + ' novos lançamentos') + linked)
@@ -155,6 +162,10 @@
 
 <div class="workspace">
   <section class="panel config" aria-label="Configurar extrato" inert={saving || busy}>
+    {#if sheet}
+      <p>Aba <strong>{sheet.name}</strong> · Cabeçalho na linha {(csv.headerRowIndex ?? 0)+1}</p>
+      {#if switchSheet}<button type="button" class="link" onclick={switchSheet}>Trocar aba</button>{/if}
+    {/if}
     {#if editing}
       <EditorColunas {csv} bind:fields initial={defaults} {locked} {reread} close={() => finishEdit(true)} />
     {:else}
@@ -247,7 +258,7 @@
             <h2 id="csv-question" tabindex="-1">{issue.code === 'currency' ? 'Confira a moeda' : 'Confira as entradas e saídas'}</h2>
             <p class="warn">Linha {issue.line}{issue.column ? ' · ' + issue.column : ''} — {issue.message}</p>
             {#if issue.code === 'direction'}
-              <p>Confira os sinais e as colunas no CSV original antes de ajustar a leitura.</p>
+              <p>Confira os sinais e as colunas no arquivo original antes de ajustar a leitura.</p>
             {/if}
           {:else}
             <h2 id="csv-question" tabindex="-1">{fields.mode === 'single' ? !fields.amount ? 'Onde estão os valores?' : 'Confira as colunas' : !fields.credit || !fields.debit ? 'Onde estão os valores?' : 'Confira as colunas'}</h2>

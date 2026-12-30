@@ -5,7 +5,7 @@ import type { Transaction } from '../domain/types'
 import { normalizeTransactionDate } from '../normalization/date'
 import type { StructuredImportTransaction } from '../pipeline/import.pipeline'
 import type { CsvInput } from '../utils/encoding'
-import { inspectCsv, type CsvIssue } from './csv.inspection'
+import { inspectCsv, type CsvInspection, type CsvIssue } from './csv.inspection'
 import { formatCsvIssues } from './csv.utils'
 import { amountReader, type Report } from './csv.amount'
 import { trustedId, validateGenericTemplate, type GenericImportTemplate } from './generic.mapping'
@@ -41,7 +41,10 @@ export function summarizePreview(rows: readonly GenericPreviewRow[]) {
 
 /** Prévia bruta do extrato, antes da comparação com arquivos já importados. */
 export function previewGenericCsv(input: CsvInput, template: GenericImportTemplate) {
-  const csv = inspectCsv(input, template)
+  return previewTable(inspectCsv(input, template), template)
+}
+
+export function previewTable(csv: CsvInspection, template: GenericImportTemplate) {
   const rows: GenericPreviewRow[] = []
   const errors = [...csv.errors]
   const result = () => ({ rows, errors, totals: summarizePreview(rows) })
@@ -64,7 +67,9 @@ export function previewGenericCsv(input: CsvInput, template: GenericImportTempla
     const before = errors.length
     const description = cell(template.descriptionColumn)
     if (!description) report('description', 'Descrição obrigatória.', template.descriptionColumn)
-    const balance = cells.findIndex((v, i) => csv.headers[i] !== scope?.column && isAggregateRowMarker(v, csv.headers[i]))
+    const balance = cells.findIndex((v, i) => csv.headers[i] !== scope?.column && isAggregateRowMarker(v, csv.headers[i])
+      && !(csv.sheetName && /^.+\b(?:para|de|a) saldo .+/.test(normalizeFingerprintText(v))
+        && !/^(?:saldo|total|subtotal)\b/.test(normalizeFingerprintText(v))))
     if (balance !== -1) report('balance', 'Possível saldo ou total. Confira a linha.', csv.headers[balance])
 
     let date
@@ -110,6 +115,10 @@ export class GenericCsvError extends Error {
 export function parseGenericCsv(input: CsvInput, template: GenericImportTemplate): StructuredImportTransaction[] {
   const { rows, errors } = previewGenericCsv(input, template)
   if (errors.length) throw new GenericCsvError(errors)
+  return structuredRows(rows)
+}
+
+export function structuredRows(rows: GenericPreviewRow[]): StructuredImportTransaction[] {
   return rows.map(row => {
     // Nunca dividir por 100 em ponto flutuante, mesmo para montar a string de transporte.
     const units = String(row.amountInUnits).padStart(3, '0')

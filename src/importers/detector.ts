@@ -13,6 +13,7 @@ export type DetectionResult = {
 }
 
 export function identifyFormat(csv: CsvInspection): DetectionResult {
+  if (csv.sheetName) return { sourceType: 'generic', confidence: 1 }
   const names = new Set(csv.headers.map(normalizeFingerprintText))
   const matches = (headers: readonly string[]) => headers.filter(h => names.has(normalizeFingerprintText(h))).length
   const inter = matches(interHeaders)
